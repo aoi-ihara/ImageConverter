@@ -86,6 +86,84 @@ enum ImageIOProbe {
     return (format, dict)
   }
 
+  /// Older Image I/O versions can expose an Apple auxiliary plane but
+  /// return the SDR primary for the HDR decode request. Honor explicit
+  /// single-channel Adobe signaling when that plane has an hdrgm description.
+  private struct ScalarGain {
+    let stops: Double
+    let minimum, maximum, gamma, offsetSDR, offsetHDR: Float
+
+    init?(_ source: CGImageSource) throws {
+      guard let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil),
+        let tags = CGImageMetadataCopyTags(metadata) as? [CGImageMetadataTag]
+      else { return nil }
+      var fields: [String: String] = [:]
+      for tag in tags where CGImageMetadataTagCopyNamespace(tag) as String?
+        == "http://ns.adobe.com/hdr-gain-map/1.0/"
+      {
+        guard let key = CGImageMetadataTagCopyName(tag) as String? else { continue }
+        guard let value = CGImageMetadataTagCopyValue(tag) as? String else {
+          throw Failure("non-scalar hdrgm field \(key) is unsupported")
+        }
+        fields[key] = value
+      }
+      guard let capacity = fields["HDRCapacityMax"] else { return nil }
+      func scalar(_ key: String, _ fallback: Float) throws -> Float {
+        guard let text = fields[key] else { return fallback }
+        guard let value = Float(text), value.isFinite, abs(value) <= 32 else {
+          throw Failure("invalid gain map field \(key)")
+        }
+        return value
+      }
+      guard fields["Version"] == "1.0", fields["BaseRenditionIsHDR"]?.lowercased() != "true",
+        let value = Double(capacity), value.isFinite, value > 0, value <= 32
+      else { throw Failure("unsupported hdrgm base or capacity") }
+      stops = value
+      minimum = try scalar("GainMapMin", 0)
+      maximum = try scalar("GainMapMax", 1)
+      gamma = try scalar("Gamma", 1)
+      offsetSDR = try scalar("OffsetSDR", 1.0 / 64)
+      offsetHDR = try scalar("OffsetHDR", 1.0 / 64)
+      guard minimum <= maximum, gamma > 0, offsetSDR >= 0, offsetHDR >= 0 else {
+        throw Failure("invalid hdrgm gain parameters")
+      }
+    }
+
+    func reconstruct(_ base: PixelImage, source: CGImageSource) throws -> PixelImage {
+      guard let aux = auxInfo(source, kCGImageAuxiliaryDataTypeHDRGainMap),
+        let bytes = aux.dict[kCGImageAuxiliaryDataInfoData as String] as? Data,
+        let desc = aux.dict[kCGImageAuxiliaryDataInfoDataDescription as String] as? [String: Any],
+        let width = desc["Width"] as? Int, let height = desc["Height"] as? Int,
+        let stride = desc["BytesPerRow"] as? Int,
+        desc["PixelFormat"] as? Int == 0x4c303038,  // L008
+        width > 0, height > 0, width <= base.width, height <= base.height,
+        stride >= width, height <= bytes.count / stride
+      else { throw Failure("unsupported or truncated hdrgm auxiliary data") }
+      var result = base
+      // Sample the scalar plane at pixel centers, before exponentiation.
+      func sample(_ x: Int, _ y: Int) -> Float {
+        Float(bytes[min(height - 1, max(0, y)) * stride + min(width - 1, max(0, x))]) / 255
+      }
+      for y in 0..<base.height {
+        let v = (Float(y) + 0.5) * Float(height) / Float(base.height) - 0.5
+        let j = Int(floor(v)), dy = v - Float(j)
+        for x in 0..<base.width {
+          let u = (Float(x) + 0.5) * Float(width) / Float(base.width) - 0.5
+          let i = Int(floor(u)), dx = u - Float(i)
+          let top = sample(i, j) * (1 - dx) + sample(i + 1, j) * dx
+          let bottom = sample(i, j + 1) * (1 - dx) + sample(i + 1, j + 1) * dx
+          let weight = powf(top * (1 - dy) + bottom * dy, 1 / gamma)
+          let gain = exp2f(minimum + weight * (maximum - minimum))
+          let offset = (y * base.width + x) * 4
+          for c in offset..<(offset + 3) {
+            result.rgba[c] = max(0, (base.rgba[c] + offsetSDR) * gain - offsetHDR)
+          }
+        }
+      }
+      return result
+    }
+  }
+
   static func gainMapInfo(
     source: CGImageSource, hdrImage: CGImage?
   ) -> GainMapInfo {
@@ -107,6 +185,9 @@ enum ImageIOProbe {
       info.width = intValue(["Width", "PixelWidth", "width", "pixelWidth"])
       info.height = intValue(["Height", "PixelHeight", "height", "pixelHeight"])
       info.bitDepth = intValue(["BitsPerComponent", "Depth", "bitDepth"])
+      if info.bitDepth == nil && desc["PixelFormat"] as? Int == 0x4c303038 {
+        info.bitDepth = 8
+      }
     }
     if let hdr = hdrImage {
       info.alternateTransfer = colorInfo(
@@ -210,8 +291,9 @@ enum ImageIOProbe {
     let iso = auxInfo(source, kCGImageAuxiliaryDataTypeISOGainMap)
     let apple = auxInfo(source, kCGImageAuxiliaryDataTypeHDRGainMap)
     let hasGainMap = iso != nil || apple != nil
+    let scalar = try iso == nil && apple != nil ? ScalarGain(source) : nil
     let hdrRendition: CGImage? =
-      hasGainMap
+      (scalar == nil && (hasGainMap || color.transfer.isHDR))
       ? CGImageSourceCreateImageAtIndex(
         source, 0,
         [
@@ -220,6 +302,11 @@ enum ImageIOProbe {
         ] as CFDictionary)
       : nil
     var gainInfo = hasGainMap ? gainMapInfo(source: source, hdrImage: hdrRendition) : GainMapInfo()
+    if let scalar {
+      gainInfo.alternateTransfer = .linear
+      gainInfo.alternatePrimaries = .bt2020
+      gainInfo.headroomStops = scalar.stops
+    }
     let directHDR =
       CGColorSpaceUsesITUR_2100TF(image.colorSpace ?? CGColorSpaceCreateDeviceRGB())
       || color.transfer == .pq || color.transfer == .hlg
@@ -251,6 +338,11 @@ enum ImageIOProbe {
     if hasGainMap, let s = gainInfo.headroomStops, s > 0 {
       stops = s
       headroom = pow(2, s)
+    } else if directHDR, let hdr = hdrRendition, hdr.contentHeadroom > 1 {
+      // The default and explicitly requested HDR decodes can have different
+      // white levels. Measure the same rendition that is converted below.
+      headroom = Double(hdr.contentHeadroom)
+      stops = log2(Double(hdr.contentHeadroom))
     } else if directHDR && image.contentHeadroom > 1 {
       headroom = Double(image.contentHeadroom)
       stops = log2(Double(image.contentHeadroom))
@@ -331,6 +423,13 @@ enum ImageIOProbe {
       } else {
         baseImage = original
       }
+      let base = try ImageConversion.renderCGImageToLinear(baseImage, hasAlpha: hasAlpha)
+      if descriptor.gainMap.format == .apple, let scalar = try ScalarGain(source) {
+        let hdr = try scalar.reconstruct(base, source: source)
+        return DecodedImage(
+          descriptor: descriptor, base: base, alternateHDR: hdr,
+          gainMap: GainMapData(info: descriptor.gainMap), metadata: metadata)
+      }
       let hdrImage: CGImage
       if let cached = context?.hdrImage, cached.width == original.width,
         cached.height == original.height
@@ -344,7 +443,6 @@ enum ImageIOProbe {
       guard hdrImage.width == original.width, hdrImage.height == original.height else {
         throw Failure("gain map HDR rendition size mismatch")
       }
-      let base = try ImageConversion.renderCGImageToLinear(baseImage, hasAlpha: hasAlpha)
       let hdr = try ImageConversion.renderCGImageToLinear(hdrImage, hasAlpha: hasAlpha)
       var info = descriptor.gainMap
       if info.headroomStops == nil, hdrImage.contentHeadroom > 1 {
@@ -356,7 +454,18 @@ enum ImageIOProbe {
         descriptor: updated, base: base, alternateHDR: hdr,
         gainMap: GainMapData(info: info), metadata: metadata)
     }
-    let base = try ImageConversion.renderCGImageToLinear(original, hasAlpha: hasAlpha)
+    let pixels: CGImage
+    if descriptor.color.transfer.isHDR {
+      pixels = try context?.hdrImage ?? rendition(
+        source, request: kCGImageSourceDecodeToHDR, expectedWidth: original.width,
+        expectedHeight: original.height)
+      guard pixels.width == original.width, pixels.height == original.height else {
+        throw Failure("direct HDR rendition dimensions changed")
+      }
+    } else {
+      pixels = original
+    }
+    let base = try ImageConversion.renderCGImageToLinear(pixels, hasAlpha: hasAlpha)
     return DecodedImage(descriptor: descriptor, base: base, metadata: metadata)
   }
 }

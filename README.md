@@ -295,6 +295,11 @@ luminance multiplier relative to SDR white (203 nits for PQ).
   from the SDR base and HDR alternate. Apple gain-map HEIC input is decoded
   through Image I/O's SDR/HDR renditions and re-encoded as ISO gain map when
   targeting AVIF; byte compatibility is not assumed.
+- For Apple auxiliary planes with explicit Adobe `hdrgm` 1.0 tags, the
+  scalar path reads an 8-bit L008 plane, interpolates at pixel centers and
+  applies the specified log gain, gamma and offsets in linear light.
+  Other Apple inputs rely on Image I/O. Tests compare the decoded HDR peak
+  with the expected gain, including cases where SDR white is never reached.
 - For SDR output use the SDR rendition, including reconstruction from an HDR
   primary when alternate headroom is zero. Direct HDR needs tone mapping.
   Full decoding normalizes the two renditions to an SDR base and HDR alternate.

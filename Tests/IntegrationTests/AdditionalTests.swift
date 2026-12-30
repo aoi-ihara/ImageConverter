@@ -386,6 +386,13 @@ private func pqLinearGradientFixture(maxLinear: Float, width: Int = 64, height: 
 
     let sourceDecoded = try ImageDecoders.decode(input)
     let sourceBase = sourceDecoded.base
+    let hdrPixels = try #require(sourceDecoded.alternateHDR)
+    #expect(hdrPixels.peakChannel > sourceBase.peakChannel * 1.05)
+    if sourceDecoded.descriptor.gainMap.format == .apple {
+      // A constant white auxiliary plane selects GainMapMax (one stop).
+      let expected = (sourceBase.peakChannel + 1.0 / 64) * 2 - 1.0 / 64
+      #expect(abs(hdrPixels.peakChannel - expected) < 0.08)
+    }
     let outputDecoded = try ImageDecoders.decode(sdrOutput)
     let outputBase = outputDecoded.base
     var sumDifference: Double = 0
