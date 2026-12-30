@@ -123,8 +123,8 @@ public enum AVIFSupport {
     switch format {
     case .yuv400: return AVIF_PIXEL_FORMAT_YUV400
     case .yuv422: return AVIF_PIXEL_FORMAT_YUV422
-    case .yuv444: return AVIF_PIXEL_FORMAT_YUV444
-    case .yuv420, .none: return AVIF_PIXEL_FORMAT_YUV420
+    case .yuv444, .none: return AVIF_PIXEL_FORMAT_YUV444
+    case .yuv420: return AVIF_PIXEL_FORMAT_YUV420
     }
   }
 }

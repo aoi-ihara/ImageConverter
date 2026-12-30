@@ -114,7 +114,7 @@ imageconverter batch ./originals -o ./compressed --jobs 2 --threads 5 2> batch.l
 | `-q`, `--quality` | `75` (AVIF, HEIC, JPEG) | 0...100; rejected for PNG |
 | `-s`, `--speed` | 5 | 0...10; AVIF only |
 | `-d`, `--depth` | match input (closest supported if unavailable) | AVIF 8/10/12, HEIC 8/10, PNG 8/16, JPEG 8 |
-| `-y`, `--yuv` | preserve for AVIF input, else `420` | 420, 422, 444; AVIF only |
+| `-y`, `--yuv` | `444` | 420, 422, 444; AVIF only |
 | `--lossless` | off | AVIF (`quality 100`, `yuv 444`) or PNG (always lossless) |
 | `--gain-quality` | 80 | 0...100; AVIF gain-map output only |
 | `--gain-depth` | 10 | 8, 10, 12; AVIF gain-map output only |

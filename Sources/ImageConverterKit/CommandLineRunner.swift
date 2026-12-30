@@ -41,7 +41,7 @@ public enum ImageConverterCLI {
       --color-space preserve|srgb|display-p3|bt2020 --tone-mapping reference-white|reinhard|hable
     Privacy: --metadata preserve|web|none (default preserve)
     Codec: -q/--quality 0..100 (default 75) -s/--speed 0..10 -d/--depth 8|10|12|16 (default: match input)
-      -y/--yuv 420|422|444 --lossless [true|false] --gain-quality 0..100 --gain-depth 8|10|12
+      -y/--yuv 420|422|444 (default 444) --lossless [true|false] --gain-quality 0..100 --gain-depth 8|10|12
       --gain-yuv 400|420|422|444 --gain-scale 1..64 (gain-* require AVIF gain map output)
     Output verification: --verify header|full (default header)
     Output & logging: -o OUTPUT --overwrite (-y without a value) --quiet --verbose

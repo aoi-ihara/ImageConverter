@@ -469,7 +469,7 @@ public struct ConversionOptions: Sendable, Equatable {
       "q=\(quality.map { String($0) } ?? "-")",
       "speed=\(speed.map { String($0) } ?? "-")",
       "depth=\(depth.map { String($0) } ?? "-")",
-      "yuv=\(yuv?.rawValue ?? "-")",
+      "yuv=\(yuv?.rawValue ?? "444")",
       "lossless=\(lossless.map { String($0) } ?? "-")",
       "gq=\(gainQuality.map { String($0) } ?? "-")",
       "gd=\(gainDepth.map { String($0) } ?? "-")",
@@ -500,7 +500,7 @@ public struct HDRSettings: Sendable, Equatable {
   public init(
     speed: Int32 = 5, quality: Int32 = Int32(ConversionOptions.defaultQuality),
     gainQuality: Int32 = 80, depth: UInt32 = 10,
-    gainDepth: UInt32 = 10, scale: UInt32 = 2, yuv: String = "420", gainYUV: String = "444",
+    gainDepth: UInt32 = 10, scale: UInt32 = 2, yuv: String = "444", gainYUV: String = "444",
     threads: Int32 = 1, lossless: Bool = false, full: Bool = false
   ) {
     self.speed = speed
