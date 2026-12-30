@@ -14,7 +14,8 @@ public struct AVIFEncodeSettings: Sendable {
   public var fullVerify: Bool
 
   public init(
-    speed: Int32 = 5, quality: Int32 = 64, qualityAlpha: Int32 = 100,
+    speed: Int32 = 5, quality: Int32 = Int32(ConversionOptions.defaultQuality),
+    qualityAlpha: Int32 = 100,
     qualityGainMap: Int32 = 80, threads: Int32 = 1, fullVerify: Bool = false
   ) {
     self.speed = speed

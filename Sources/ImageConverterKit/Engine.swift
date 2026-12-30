@@ -5,6 +5,37 @@ import ImageEncoders
 import ImageProcessing
 import ImageVerification
 
+public enum ConversionAction: String, Sendable, Equatable {
+  case copied
+  case converted
+}
+
+public struct ConversionResult: Sendable, Equatable {
+  public let data: Data
+  public let action: ConversionAction
+  public let usedDefaultQuality: Bool
+  public let qualityUsed: Int?
+  public let requestedDepth: Int?
+  public let effectiveDepth: Int?
+  public let depthAdjusted: Bool
+  public let notices: [String]
+
+  public init(
+    data: Data, action: ConversionAction, usedDefaultQuality: Bool = false,
+    qualityUsed: Int? = nil, requestedDepth: Int? = nil, effectiveDepth: Int? = nil,
+    depthAdjusted: Bool = false, notices: [String] = []
+  ) {
+    self.data = data
+    self.action = action
+    self.usedDefaultQuality = usedDefaultQuality
+    self.qualityUsed = qualityUsed
+    self.requestedDepth = requestedDepth
+    self.effectiveDepth = effectiveDepth
+    self.depthAdjusted = depthAdjusted
+    self.notices = notices
+  }
+}
+
 public enum ImageConverterEngine {
   public static func describe(
     _ data: Data, maxPixels: Int = 100_000_000
@@ -14,7 +45,21 @@ public enum ImageConverterEngine {
     return try ImageDecoders.probe(data, maxPixels: maxPixels)
   }
 
+  public static func shouldPassthrough(
+    inputCodec: Codec, targetCodec: Codec, options: ConversionOptions
+  ) -> Bool {
+    inputCodec != .unknown
+      && inputCodec == targetCodec
+      && !options.hasConversionOptions
+  }
+
   public static func convert(_ data: Data, options: ConversionOptions) throws -> Data {
+    try convertWithResult(data, options: options).data
+  }
+
+  public static func convertWithResult(
+    _ data: Data, options: ConversionOptions
+  ) throws -> ConversionResult {
     guard !data.isEmpty else { throw Failure("empty input") }
     guard options.maxPixels > 0 else { throw Failure("invalid pixel budget") }
     guard options.threads >= 1 else { throw Failure("threads must be at least 1") }
@@ -27,20 +72,46 @@ public enum ImageConverterEngine {
           : "\(targetCodec.displayName) encoding is not supported (decode only)")
     }
 
+    let inputCodec = ImageDecoders.detectCodec(data)
+    if shouldPassthrough(inputCodec: inputCodec, targetCodec: targetCodec, options: options) {
+      _ = try ImageVerification.verify(
+        data, mode: options.verify, maxPixels: options.maxPixels, threads: options.threads)
+      return ConversionResult(data: data, action: .copied)
+    }
+
     // End the input pixel and Image I/O object lifetimes before the optional
     // full decode of the output, including in unoptimized builds.
-    let (encoded, expected) = try autoreleasepool {
+    let outcome = try autoreleasepool {
       try encode(data, targetCodec: targetCodec, options: options)
     }
     _ = try ImageVerification.verify(
-      encoded, mode: options.verify, expected: expected, maxPixels: options.maxPixels,
-      threads: options.threads)
-    return encoded
+      outcome.data, mode: options.verify, expected: outcome.expected,
+      maxPixels: options.maxPixels, threads: options.threads)
+    let usesQuality = capability.supportsQuality && options.lossless != true
+    let usedDefaultQuality = usesQuality && options.quality == nil
+    let qualityUsed: Int?
+    if usesQuality {
+      qualityUsed = Int(options.quality ?? Double(ConversionOptions.defaultQuality))
+    } else {
+      qualityUsed = nil
+    }
+    return ConversionResult(
+      data: outcome.data, action: .converted, usedDefaultQuality: usedDefaultQuality,
+      qualityUsed: qualityUsed, requestedDepth: outcome.resolvedDepth.requestedDepth,
+      effectiveDepth: outcome.resolvedDepth.depth,
+      depthAdjusted: outcome.resolvedDepth.adjusted,
+      notices: outcome.resolvedDepth.notice.map { [$0] } ?? [])
+  }
+
+  private struct EncodeOutcome {
+    let data: Data
+    let expected: ExpectedOutputSpec
+    let resolvedDepth: ResolvedDepth
   }
 
   private static func encode(
     _ data: Data, targetCodec: Codec, options: ConversionOptions
-  ) throws -> (Data, ExpectedOutputSpec) {
+  ) throws -> EncodeOutcome {
     let (input, decodeContext) = try ImageDecoders.prepare(data, maxPixels: options.maxPixels)
     try validateInputColor(input)
     let inputHDR = input.isHDR
@@ -76,8 +147,10 @@ public enum ImageConverterEngine {
 
     let primaries = try resolvePrimaries(
       options: options, desiredHDR: desiredHDR, representation: representation, input: input)
-    let depth = ImageEncoders.defaultDepth(
-      codec: targetCodec, representation: representation, options: options)
+    let resolvedDepth = ImageEncoders.resolveDepth(
+      codec: targetCodec, representation: representation, options: options,
+      inputDepth: input.bitDepth)
+    let depth = resolvedDepth.depth
     try ImageEncoders.validate(
       options: options, codec: targetCodec, descriptor: input,
       representation: representation, depth: depth, primaries: primaries)
@@ -152,7 +225,8 @@ public enum ImageConverterEngine {
       encoded = try ImageEncoders.encodeAVIF(
         base: base, alternateHDR: alternateHDR, representation: representation,
         primaries: primaries, depth: depth, metadata: decoded.metadata, options: options,
-        iccProfile: outputICC.data, headroomStops: input.headroomStops)
+        iccProfile: outputICC.data, headroomStops: input.headroomStops,
+        sourceYUV: input.yuvFormat)
     } else {
       encoded = try ImageEncoders.encodeImageIO(
         codec: targetCodec, image: base, representation: representation,
@@ -220,7 +294,7 @@ public enum ImageConverterEngine {
     if desiredHDR && options.verify == .full {
       expected.sourceHDRPeak = (alternateHDR ?? base).peakChannel
     }
-    return (encoded, expected)
+    return EncodeOutcome(data: encoded, expected: expected, resolvedDepth: resolvedDepth)
   }
 
   private static func validateInputColor(_ input: ImageDescriptor) throws {

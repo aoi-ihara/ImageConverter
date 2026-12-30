@@ -131,18 +131,22 @@ struct AVIFEncoder {
   static func encode(
     base: PixelImage, alternateHDR: PixelImage?, representation: EncodingRepresentation,
     primaries: ColorPrimaries, depth: Int, metadata: SourceMetadata, options: ConversionOptions,
-    iccProfile: Data?, headroomStops: Double?
+    iccProfile: Data?, headroomStops: Double?, sourceYUV: YUVFormat? = nil
   ) throws -> Data {
     let lossless = options.lossless == true
-    let quality = Int32(lossless ? 100 : (options.quality ?? 64))
+    let quality = Int32(lossless ? 100 : (options.quality ?? Double(ConversionOptions.defaultQuality)))
     let yuv: YUVFormat
     if lossless {
       if let requested = options.yuv, requested != .yuv444 {
         throw Failure("--lossless requires --yuv 444 for AVIF")
       }
       yuv = .yuv444
+    } else if let requested = options.yuv {
+      yuv = requested
+    } else if let sourceYUV, sourceYUV != .yuv400 {
+      yuv = sourceYUV
     } else {
-      yuv = options.yuv ?? .yuv420
+      yuv = .yuv420
     }
     let format = pixelFormat(yuv)
     let width = UInt32(base.width), height = UInt32(base.height)

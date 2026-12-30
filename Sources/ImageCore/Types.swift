@@ -288,13 +288,15 @@ public struct ImageDescriptor: Sendable, Equatable {
   public var metadata: MetadataInfo
   public var frameCount: Int
   public var fileSize: Int?
+  public var yuvFormat: YUVFormat?
 
   public init(
     schemaVersion: Int = 1, codec: Codec, width: Int, height: Int, displayWidth: Int? = nil,
     displayHeight: Int? = nil, bitDepth: Int, alpha: Bool, color: ColorSpaceInfo,
     dynamicRange: DynamicRange, hdrRepresentation: HDRRepresentation, headroom: Double? = nil,
     headroomStops: Double? = nil, gainMap: GainMapInfo = GainMapInfo(),
-    metadata: MetadataInfo = .empty, frameCount: Int = 1, fileSize: Int? = nil
+    metadata: MetadataInfo = .empty, frameCount: Int = 1, fileSize: Int? = nil,
+    yuvFormat: YUVFormat? = nil
   ) {
     self.schemaVersion = schemaVersion
     self.codec = codec
@@ -313,6 +315,7 @@ public struct ImageDescriptor: Sendable, Equatable {
     self.metadata = metadata
     self.frameCount = frameCount
     self.fileSize = fileSize
+    self.yuvFormat = yuvFormat
   }
 
   public var isHDR: Bool { dynamicRange == .hdr }
@@ -400,6 +403,8 @@ public enum VerificationMode: String, Codable, Sendable, CaseIterable {
 }
 
 public struct ConversionOptions: Sendable, Equatable {
+  public static let defaultQuality: Int = 75
+
   public var format: Codec?
   public var dynamicRange: DynamicRangeMode = .preserve
   public var hdrMode: HDRModeOption = .auto
@@ -419,8 +424,31 @@ public struct ConversionOptions: Sendable, Equatable {
   public var verify: VerificationMode = .header
   public var threads: Int = 1
   public var maxPixels: Int = 100_000_000
+  public var overwrite: Bool = false
 
   public init() {}
+
+  /// True when any option affecting decoding, encoding parameters, color/HDR
+  /// signaling, resolution, or metadata policy has been explicitly changed from
+  /// its default. Execution/I/O flags (`format`, `verify`, `threads`,
+  /// `maxPixels`, `overwrite`) are excluded.
+  public var hasConversionOptions: Bool {
+    dynamicRange != .preserve
+      || hdrMode != .auto
+      || colorSpace != .preserve
+      || toneMapping != .referenceWhite
+      || metadata != .preserve
+      || !limits.isUnrestricted
+      || quality != nil
+      || speed != nil
+      || depth != nil
+      || yuv != nil
+      || lossless != nil
+      || gainQuality != nil
+      || gainDepth != nil
+      || gainYUV != nil
+      || gainScale != nil
+  }
 
   /// Stable key persisted in the resume receipt. It deliberately excludes the
   /// batch scheduling fields (threads/jobs) because output is independent of them.
@@ -451,7 +479,7 @@ public struct ConversionOptions: Sendable, Equatable {
     // Bump the prefix whenever pixel processing, color conversion, tone
     // mapping, metadata filtering or verification semantics change so stale
     // resumed outputs cannot silently pass the receipt check.
-    return "v4/\(fields)\(limitsPart)"
+    return "v5/\(fields)\(limitsPart)"
   }
 }
 
@@ -469,7 +497,8 @@ public struct HDRSettings: Sendable, Equatable {
   public var full: Bool
 
   public init(
-    speed: Int32 = 5, quality: Int32 = 64, gainQuality: Int32 = 80, depth: UInt32 = 10,
+    speed: Int32 = 5, quality: Int32 = Int32(ConversionOptions.defaultQuality),
+    gainQuality: Int32 = 80, depth: UInt32 = 10,
     gainDepth: UInt32 = 10, scale: UInt32 = 2, yuv: String = "420", gainYUV: String = "444",
     threads: Int32 = 1, lossless: Bool = false, full: Bool = false
   ) {

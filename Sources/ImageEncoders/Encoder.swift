@@ -1,15 +1,71 @@
 import Foundation
 import ImageCore
 
+public struct ResolvedDepth: Sendable, Equatable {
+  public let depth: Int
+  public let requestedDepth: Int?
+  public let adjusted: Bool
+  public let notice: String?
+
+  public init(depth: Int, requestedDepth: Int?, adjusted: Bool, notice: String?) {
+    self.depth = depth
+    self.requestedDepth = requestedDepth
+    self.adjusted = adjusted
+    self.notice = notice
+  }
+}
+
 public enum ImageEncoders {
   public static func capabilities(for codec: Codec) -> EncoderCapabilities.Capability {
     EncoderCapabilities.capability(for: codec)
   }
 
+  public static func resolveDepth(
+    codec: Codec, representation: EncodingRepresentation, options: ConversionOptions,
+    inputDepth: Int
+  ) -> ResolvedDepth {
+    if let depth = options.depth {
+      return ResolvedDepth(depth: depth, requestedDepth: depth, adjusted: false, notice: nil)
+    }
+    let cap = EncoderCapabilities.capability(for: codec)
+    let compatible = cap.bitDepths.filter { depth in
+      switch representation {
+      case .pq, .hlg:
+        return codec == .png ? depth == 16 : depth >= 10
+      case .sdr, .gainmap:
+        return true
+      }
+    }
+    let candidates = compatible.isEmpty ? cap.bitDepths : compatible
+    guard let first = candidates.first else {
+      return ResolvedDepth(depth: inputDepth, requestedDepth: inputDepth, adjusted: false, notice: nil)
+    }
+    if candidates.contains(inputDepth) {
+      return ResolvedDepth(depth: inputDepth, requestedDepth: inputDepth, adjusted: false, notice: nil)
+    }
+    let closest = candidates.dropFirst().reduce(first) { best, candidate in
+      let dBest = abs(best - inputDepth)
+      let dCand = abs(candidate - inputDepth)
+      if dCand < dBest || (dCand == dBest && candidate > best) {
+        return candidate
+      }
+      return best
+    }
+    let notice =
+      "note: \(codec.displayName) does not support \(inputDepth)-bit output; using closest supported depth \(closest)-bit"
+    return ResolvedDepth(depth: closest, requestedDepth: inputDepth, adjusted: true, notice: notice)
+  }
+
   public static func defaultDepth(
-    codec: Codec, representation: EncodingRepresentation, options: ConversionOptions
+    codec: Codec, representation: EncodingRepresentation, options: ConversionOptions,
+    inputDepth: Int? = nil
   ) -> Int {
     if let depth = options.depth { return depth }
+    if let inputDepth {
+      return resolveDepth(
+        codec: codec, representation: representation, options: options, inputDepth: inputDepth
+      ).depth
+    }
     switch codec {
     case .avif: return 10
     case .heic: return representation == .sdr ? 8 : 10
@@ -124,12 +180,13 @@ public enum ImageEncoders {
   public static func encodeAVIF(
     base: PixelImage, alternateHDR: PixelImage?, representation: EncodingRepresentation,
     primaries: ColorPrimaries, depth: Int, metadata: SourceMetadata,
-    options: ConversionOptions, iccProfile: Data?, headroomStops: Double?
+    options: ConversionOptions, iccProfile: Data?, headroomStops: Double?,
+    sourceYUV: YUVFormat? = nil
   ) throws -> Data {
     try AVIFEncoder.encode(
       base: base, alternateHDR: alternateHDR, representation: representation,
       primaries: primaries, depth: depth, metadata: metadata, options: options,
-      iccProfile: iccProfile, headroomStops: headroomStops)
+      iccProfile: iccProfile, headroomStops: headroomStops, sourceYUV: sourceYUV)
   }
 
   public static func encodeImageIO(

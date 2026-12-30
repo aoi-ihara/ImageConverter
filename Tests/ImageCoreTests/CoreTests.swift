@@ -67,10 +67,12 @@ import Testing
 @Test func receiptKeyIsStableAndIgnoresScheduling() {
   var options = ConversionOptions()
   let base = options.receiptKey
-  #expect(base.hasPrefix("v4/"))
+  #expect(base.hasPrefix("v5/"))
   options.threads = 8
   #expect(options.receiptKey == base)
   options.maxPixels = 42
+  #expect(options.receiptKey == base)
+  options.overwrite = true
   #expect(options.receiptKey == base)
   options.limits.width = 100
   #expect(options.receiptKey != base)
@@ -83,6 +85,43 @@ import Testing
   other = ConversionOptions()
   other.gainQuality = 70
   #expect(other.receiptKey != base)
+}
+
+@Test func conversionOptionsDetectionAndDefaultQuality() {
+  #expect(ConversionOptions.defaultQuality == 75)
+  #expect(HDRSettings().quality == 75)
+
+  var base = ConversionOptions()
+  #expect(!base.hasConversionOptions)
+  base.format = .png
+  base.verify = .full
+  base.threads = 4
+  base.maxPixels = 1000
+  base.overwrite = true
+  #expect(!base.hasConversionOptions)
+
+  let mutations: [(inout ConversionOptions) -> Void] = [
+    { $0.dynamicRange = .sdr },
+    { $0.hdrMode = .pq },
+    { $0.colorSpace = .srgb },
+    { $0.toneMapping = .hable },
+    { $0.metadata = .web },
+    { $0.limits.width = 100 },
+    { $0.quality = 75 },
+    { $0.speed = 5 },
+    { $0.depth = 8 },
+    { $0.yuv = .yuv444 },
+    { $0.lossless = true },
+    { $0.gainQuality = 80 },
+    { $0.gainDepth = 10 },
+    { $0.gainYUV = .yuv444 },
+    { $0.gainScale = 2 },
+  ]
+  for mutate in mutations {
+    var copy = ConversionOptions()
+    mutate(&copy)
+    #expect(copy.hasConversionOptions)
+  }
 }
 
 @Test func metadataFilteringPolicies() {

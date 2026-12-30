@@ -9,10 +9,10 @@ public func log(_ message: String) {
 
 private let receiptAttribute = "com.imageconverter.receipt"
 
-/// Atomically publishes output without ever overwriting an existing path.
-/// The optional receipt is stored in an extended attribute on the temporary
-/// file before the exclusive rename.
-public func publish(_ data: Data, to dest: URL, receipt: Data?) throws {
+/// Atomically publishes output. Existing paths are never overwritten unless
+/// `overwrite` is true. The optional receipt is stored in an extended
+/// attribute on the temporary file before the atomic rename.
+public func publish(_ data: Data, to dest: URL, receipt: Data?, overwrite: Bool = false) throws {
   let temp = dest.deletingLastPathComponent().appendingPathComponent(
     ".\(UUID().uuidString).partial")
   try data.write(to: temp, options: .withoutOverwriting)
@@ -23,16 +23,29 @@ public func publish(_ data: Data, to dest: URL, receipt: Data?) throws {
     }
     guard status == 0 else { throw Failure("cannot store resume receipt") }
   }
-  guard renamex_np(temp.path, dest.path, UInt32(RENAME_EXCL)) == 0 else {
-    throw Failure("cannot publish \(dest.path): \(String(cString: strerror(errno)))")
+  if overwrite {
+    guard rename(temp.path, dest.path) == 0 else {
+      throw Failure("cannot publish \(dest.path): \(String(cString: strerror(errno)))")
+    }
+  } else {
+    guard renamex_np(temp.path, dest.path, UInt32(RENAME_EXCL)) == 0 else {
+      throw Failure("cannot publish \(dest.path): \(String(cString: strerror(errno)))")
+    }
   }
+}
+
+private enum BatchItemOutcome: Sendable {
+  case copied(inputBytes: Int, outputBytes: Int)
+  case converted(inputBytes: Int, outputBytes: Int, usedDefaultQuality: Bool, notices: [String])
+  case skipped
+  case failed
 }
 
 private struct BatchWork: Sendable {
   let input: URL
   let output: URL
 
-  func process(_ options: ConversionOptions, jobs: Int) -> (Int, Int) {
+  func process(_ options: ConversionOptions, jobs: Int) -> BatchItemOutcome {
     autoreleasepool {
       do {
         let data = try Data(contentsOf: input, options: .mappedIfSafe)
@@ -44,7 +57,7 @@ private struct BatchWork: Sendable {
           copy.update(data: result)
           return Data(copy.finalize())
         }
-        if FileManager.default.fileExists(atPath: output.path) {
+        if !options.overwrite, FileManager.default.fileExists(atPath: output.path) {
           var saved = Data(count: 32)
           let count = saved.withUnsafeMutableBytes {
             getxattr(output.path, receiptAttribute, $0.baseAddress, 32, 0, XATTR_NOFOLLOW)
@@ -52,14 +65,20 @@ private struct BatchWork: Sendable {
           guard count == 32, saved == receipt(try Data(contentsOf: output)) else {
             throw Failure("existing output differs")
           }
-          return (0, 0)
+          return .skipped
         }
-        let result = try ImageConverterEngine.convert(data, options: options)
-        try publish(result, to: output, receipt: receipt(result))
-        return (data.count, result.count)
+        let outcome = try ImageConverterEngine.convertWithResult(data, options: options)
+        try publish(
+          outcome.data, to: output, receipt: receipt(outcome.data), overwrite: options.overwrite)
+        if outcome.action == .copied {
+          return .copied(inputBytes: data.count, outputBytes: outcome.data.count)
+        }
+        return .converted(
+          inputBytes: data.count, outputBytes: outcome.data.count,
+          usedDefaultQuality: outcome.usedDefaultQuality, notices: outcome.notices)
       } catch {
         log("error: \(input.path): \(error)")
-        return (-1, 0)
+        return .failed
       }
     }
   }
@@ -67,7 +86,8 @@ private struct BatchWork: Sendable {
 
 public enum ImageConverterBatch {
   public static func run(
-    input: URL, output: URL, options: ConversionOptions, jobs: Int
+    input: URL, output: URL, options: ConversionOptions, jobs: Int,
+    quiet: Bool = false, verbose: Bool = false
   ) async throws {
     let start = ContinuousClock.now
     let fm = FileManager.default
@@ -150,43 +170,77 @@ public enum ImageConverterBatch {
     var compressed = 0
     let work = list
     if work.isEmpty {
-      log(
-        "converted=0 skipped=0 errors=0 time=\(start.duration(to: .now)) bytes=0->0 output/input=-"
-      )
+      if !quiet {
+        log(
+          "converted=0 skipped=0 errors=0 time=\(start.duration(to: .now)) bytes=0->0 output/input=-"
+        )
+      }
       return
     }
+    var copied = 0
     let workerCount = min(jobs, work.count)
-    await withTaskGroup(of: (Int, Int).self) { group in
+    await withTaskGroup(of: (BatchWork, BatchItemOutcome).self) { group in
       var nextIndex = 0
-      for _ in 0..<workerCount {
+      func enqueueNext() {
         let item = work[nextIndex]
         nextIndex += 1
-        group.addTask { item.process(workerOptions, jobs: jobs) }
+        if !quiet {
+          log(
+            "\(nextIndex)/\(work.count) converting \(item.input.lastPathComponent) → \(item.output.lastPathComponent)"
+          )
+        }
+        group.addTask { (item, item.process(workerOptions, jobs: jobs)) }
+      }
+      for _ in 0..<workerCount {
+        enqueueNext()
       }
       var done = 0
-      for await (size, result) in group {
+      for await (item, outcome) in group {
         done += 1
-        if size < 0 {
+        switch outcome {
+        case .failed:
           errors += 1
-        } else if size == 0 {
+        case .skipped:
           skipped += 1
-        } else {
+          if !quiet {
+            log(
+              "\(done)/\(work.count) skipped \(item.input.lastPathComponent) → \(item.output.lastPathComponent)"
+            )
+          }
+        case .copied(let size, let result):
+          copied += 1
           original += size
           compressed += result
+          if !quiet {
+            log(
+              "\(done)/\(work.count) copied (no options) \(item.input.lastPathComponent) → \(item.output.lastPathComponent)"
+            )
+          }
+        case .converted(let size, let result, let usedDefaultQuality, let notices):
+          original += size
+          compressed += result
+          if !quiet {
+            for notice in notices { log(notice) }
+            if verbose && usedDefaultQuality {
+              log(
+                "note: \(item.input.lastPathComponent): using default quality \(ConversionOptions.defaultQuality)"
+              )
+            }
+          }
         }
-        log("[\(done)/\(work.count)]")
         if nextIndex < work.count {
-          let item = work[nextIndex]
-          nextIndex += 1
-          group.addTask { item.process(workerOptions, jobs: jobs) }
+          enqueueNext()
         }
       }
     }
-    let ratio =
-      original == 0 ? "-" : String(format: "%.2f%%", 100 * Double(compressed) / Double(original))
-    log(
-      "converted=\(list.count-errors-skipped) skipped=\(skipped) errors=\(errors) time=\(start.duration(to: .now)) bytes=\(original)->\(compressed) output/input=\(ratio)"
-    )
+    if !quiet {
+      let ratio =
+        original == 0 ? "-" : String(format: "%.2f%%", 100 * Double(compressed) / Double(original))
+      let convertedCount = list.count - errors - skipped - copied
+      log(
+        "converted=\(convertedCount) copied=\(copied) skipped=\(skipped) errors=\(errors) time=\(start.duration(to: .now)) bytes=\(original)->\(compressed) output/input=\(ratio)"
+      )
+    }
     if errors != 0 { throw Failure("batch incomplete") }
   }
 }

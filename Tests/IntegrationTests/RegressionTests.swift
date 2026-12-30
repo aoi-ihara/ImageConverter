@@ -541,7 +541,7 @@ private func regSDRFixture(_ spaceName: CFString) throws -> Data {
     _ = try ImageVerification.verify(output, mode: .header, expected: wrongCodec)
   }
   var wrongDepth = base
-  wrongDepth.bitDepth = 8
+  wrongDepth.bitDepth = d.bitDepth == 8 ? 10 : 8
   #expect(throws: Failure.self) {
     _ = try ImageVerification.verify(output, mode: .header, expected: wrongDepth)
   }

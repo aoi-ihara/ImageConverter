@@ -9,8 +9,13 @@ cannot actually satisfy.
 - **Encoding:** AVIF (libavif/AOM), HEIC, PNG, JPEG
 - **Decoding:** AVIF (libavif), HEIC/HEIF, PNG, JPEG, TIFF, WebP (Image I/O)
 - **Commands:** `convert`, `batch`, `info`, `verify`
-- **Default AVIF behavior:** 10-bit, quality 64, speed 5, YUV 4:2:0; HDR input
-  defaults to an SDR base plus an ISO 21496-1 gain map.
+- **Default behavior:** With no options specified, original image characteristics
+  are preserved as closely as possible. Same-format conversions with no
+  conversion options copy the input bytes unchanged without decoding. When
+  re-encoding, quality defaults to 75 across lossy formats (AVIF, HEIC, JPEG)
+  and bit depth follows the input (falling back to the closest supported depth
+  with a notice). HDR input defaults to an SDR base plus an ISO 21496-1 gain
+  map for AVIF.
 
 The package keeps the original AVIF conversion behavior (HDR detection,
 PQ/HLG handling, ISO gain maps, EXIF/XMP/orientation, resolution limits, atomic
@@ -78,8 +83,13 @@ imageconverter verify INPUT [--verify header|full]
 ```
 
 `-` reads from stdin for `convert`/`info`/`verify`, and `convert - -o -` writes
-the encoded bytes to stdout. Diagnostics always go to stderr. File output is
-published atomically and never overwrites an existing path.
+the encoded bytes to stdout. Diagnostics and status messages always go to
+stderr (`convert` prints `copied (no options)` or `converted`, `batch` prints
+per-file progress such as `3/42 converting foo.png → foo.avif`; pass `--quiet`
+to suppress non-error output). File output is published atomically and refuses
+to overwrite an existing path unless `-y`/`--overwrite` is passed. If input and
+output resolve to the same path (including symlinks and relative paths), the
+command fails before starting.
 
 ```sh
 imageconverter info input.heic
@@ -95,16 +105,16 @@ imageconverter batch ./originals -o ./compressed --jobs 2 --threads 5 2> batch.l
 
 | Option | Default | Values / behavior |
 | --- | --- | --- |
-| `--format` | infer from `-o` for `convert`, `avif` for `batch` | `avif`, `heic`, `heif`, `png`, `jpeg`; decode-only formats fail |
+| `-f`, `--format` | infer from `-o` for `convert`, `avif` for `batch` | `avif`, `heic`, `heif`, `png`, `jpeg`; decode-only formats fail |
 | `--dynamic-range` | `preserve` | `preserve`, `hdr`, `sdr` |
 | `--hdr-mode` | `auto` | `auto`, `pq`, `hlg`, `gainmap` |
 | `--color-space` | `preserve` | `preserve`, `srgb`, `display-p3`, `bt2020` |
 | `--tone-mapping` | `reference-white` | `reference-white`, `reinhard`, `hable` |
 | `--metadata` | `preserve` | `preserve`, `web`, `none` |
-| `--quality` | AVIF 64; HEIC/JPEG encoder default | 0...100; rejected for PNG |
-| `--speed` | 5 | 0...10; AVIF only |
-| `--depth` | AVIF 10; HEIC 8 SDR / 10 HDR; PNG 8 SDR / 16 HDR; JPEG 8 | AVIF 8/10/12, HEIC 8/10, PNG 8/16, JPEG 8 |
-| `--yuv` | 420 | 420, 422, 444; AVIF only |
+| `-q`, `--quality` | `75` (AVIF, HEIC, JPEG) | 0...100; rejected for PNG |
+| `-s`, `--speed` | 5 | 0...10; AVIF only |
+| `-d`, `--depth` | match input (closest supported if unavailable) | AVIF 8/10/12, HEIC 8/10, PNG 8/16, JPEG 8 |
+| `--yuv` | preserve for AVIF input, else `420` | 420, 422, 444; AVIF only |
 | `--lossless` | off | AVIF (`quality 100`, `yuv 444`) or PNG (always lossless) |
 | `--gain-quality` | 80 | 0...100; AVIF gain-map output only |
 | `--gain-depth` | 10 | 8, 10, 12; AVIF gain-map output only |
@@ -113,13 +123,22 @@ imageconverter batch ./originals -o ./compressed --jobs 2 --threads 5 2> batch.l
 | `--max-width` / `--max-height` / `--max-long-edge` | none | positive integer, display orientation, downscale only |
 | `--max-megapixels` | none | decimal >= 0.000001, 1 MP = 1,000,000 pixels |
 | `--verify` | `header` | `header`, `full` |
-| `--threads` | CPU count ÷ jobs | 1...CPU count |
-| `--jobs` | 2 (batch only) | 1...CPU count; batch only |
+| `-y`, `--overwrite` | off | atomically overwrite an existing output file |
+| `--quiet` | off | suppress all output except errors |
+| `--verbose` | off | include extra details (such as default quality 75 and depth) |
+| `-t`, `--threads` | CPU count ÷ jobs | 1...CPU count |
+| `-j`, `--jobs` | 2 (batch only) | 1...CPU count; batch only |
 
 `--jobs × --threads` must not exceed the logical CPU count. `--jobs` outside
-`batch` is an error. Inapplicable codec options (for example `--quality` with
+`batch` is an error. `-v` is intentionally not defined. Inapplicable codec options (for example `--quality` with
 PNG, `--speed` or `--yuv` outside AVIF, `--gain-*` without AVIF gain-map output,
 or `--lossless false` with PNG) fail before pixel processing.
+
+When input and output share the same codec and no conversion options are set
+(`--quality`, `--speed`, `--depth`, `--yuv`, `--lossless`, `--color-space`,
+`--dynamic-range`, `--hdr-mode`, `--tone-mapping`, `--metadata` other than
+`preserve`, `--gain-*`, or resolution limits), `convert` and `batch` copy the
+input bytes directly without decoding.
 
 ### Format and HDR capability matrix
 
@@ -328,11 +347,13 @@ followed and overlapping input/output trees are rejected.
 - Outputs are written to hidden `.partial` files in the destination directory,
   verified, tagged with an extended attribute receipt containing SHA-256 of
   input bytes + conversion options + output bytes, then published with an
-  exclusive rename. Existing paths are never overwritten.
+  atomic rename. Existing paths are never overwritten unless `-y`/`--overwrite`
+  is specified.
 - Rerunning with identical input/options skips outputs whose receipt matches.
-  Receipt version `v4` invalidates earlier engine output after color, gain-map,
-  metadata and tone curve changes. A missing, stale or mismatched receipt
-  causes an error and protects the existing file. Interrupted `.partial` files are ignored.
+  Receipt version `v5` invalidates earlier engine output after default quality,
+  depth inheritance, and passthrough changes. A missing, stale or mismatched
+  receipt causes an error and protects the existing file (unless `-y`/
+  `--overwrite` is passed). Interrupted `.partial` files are ignored.
 - Progress, per-file errors, elapsed time and size summary are written to stderr;
   any file error exits with status 1. Empty or unsupported-only directories
   finish successfully. Output collisions are rejected before workers start.

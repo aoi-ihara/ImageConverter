@@ -41,7 +41,8 @@ enum ImageIOEncoder {
     let height = pixels.height
     var props = MetadataEncoder.imageIOProperties(
       metadata: metadata, policy: options.metadata, width: width, height: height)
-    if let quality = options.quality {
+    if EncoderCapabilities.capability(for: codec).supportsQuality {
+      let quality = options.quality ?? Double(ConversionOptions.defaultQuality)
       props[kCGImageDestinationLossyCompressionQuality] = quality / 100.0
     }
     if representation == .pq {
