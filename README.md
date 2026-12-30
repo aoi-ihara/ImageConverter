@@ -380,8 +380,11 @@ ImageMagick, quality 92. Both versions used AVIF with
 
 Full verification releases the input's linear buffers before decoding the
 output. Peak RSS fell by 16–19% in these runs. Header RSS was nearly flat.
-The gradients compress readily. These measurements cover a single process
-and do not predict camera-image compression or the peak of concurrent jobs.
+The gradients compress readily. A separate two-job batch used two copies
+of the same 4032×3024 input and `--jobs 2 --threads 4 --verify full`. In one
+run per version, elapsed time went from 1.95 to 1.71 s and process peak RSS
+from 2,045 to 1,673 MiB. Both produced 19,660 bytes total. Memory depends
+on codec, auxiliary images and concurrency. Photographic throughput can vary.
 
 ## Limitations and unverified items
 
