@@ -120,7 +120,7 @@ func rendition(_ data: Data, _ request: CFString) throws -> CGImage {
     let reused = try convertBytes(out, options)
     for avif in [out, reused] {
       try AVIFSupport.read(avif, full: true) { ptr, _ in
-        if descriptor.hdrRepresentation == .pq {
+        if descriptor.hdrRepresentation == .pq || descriptor.gainMap.present {
           #expect(ptr.pointee.transferCharacteristics == 16)
           #expect(ptr.pointee.gainMap == nil)
           return
@@ -299,26 +299,34 @@ func rendition(_ data: Data, _ request: CFString) throws -> CGImage {
   options.verify = .full
   let output = try convertBytes(data, options)
 
-  func measure(_ bytes: Data) throws -> (headroom: Float, highlights: Int) {
+  func measure(_ bytes: Data) throws -> (peak: Float, mean: Double, highlights: Int) {
     let hdr = try rendition(bytes, kCGImageSourceDecodeToHDR)
     let image = CIImage(cgImage: hdr)
     var rgba = [Float](repeating: 0, count: hdr.width * hdr.height * 4)
     context.render(
       image, toBitmap: &rgba, rowBytes: hdr.width * 16, bounds: image.extent, format: .RGBAf,
       colorSpace: linear)
+    var peak: Float = 0
+    var sum: Double = 0
     var highlights = 0
     for i in stride(from: 0, to: rgba.count, by: 4) {
-      if 0.229 * rgba[i] + 0.692 * rgba[i + 1] + 0.079 * rgba[i + 2] > 1 {
+      let y = 0.229 * rgba[i] + 0.692 * rgba[i + 1] + 0.079 * rgba[i + 2]
+      peak = max(peak, y)
+      sum += Double(y)
+      if y > 1 {
         highlights += 1
       }
     }
-    return (hdr.contentHeadroom, highlights)
+    // PQ contentHeadroom can describe the transfer function's range.
+    // Compare the actual decoded linear luminance of both renditions.
+    return (peak, sum / Double(hdr.width * hdr.height), highlights)
   }
 
   let source = try measure(data)
   let decoded = try measure(output)
   #expect(source.highlights > 0)
-  #expect(abs(decoded.headroom / source.headroom - 1) < 0.1)
+  #expect(abs(decoded.peak / source.peak - 1) < 0.1)
+  #expect(abs(decoded.mean / source.mean - 1) < 0.05)
   #expect(abs(Double(decoded.highlights) / Double(source.highlights) - 1) < 0.1)
 }
 
@@ -445,9 +453,11 @@ func rendition(_ data: Data, _ request: CFString) throws -> CGImage {
   let input = try #require(
     context.heifRepresentation(
       of: base, format: .RGBA8, colorSpace: space, options: [.hdrImage: bright]))
-  let adaptive = try convertBytes(input)
+  var mapped = ConversionOptions()
+  mapped.hdrMode = .gainmap
+  let adaptive = try convertBytes(input, mapped)
   for bytes in [input, adaptive] {
-    var options = ConversionOptions()
+    var options = mapped
     options.verify = .full
     options.limits = ResolutionLimits(longEdge: 128)
     let result = try convertBytes(bytes, options)

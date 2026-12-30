@@ -14,7 +14,8 @@ cannot actually satisfy.
   conversion options copy the input bytes unchanged without decoding. When
   re-encoding, quality defaults to 75 across lossy formats (AVIF, HEIC, JPEG)
   and bit depth follows the input (falling back to the closest supported depth
-  with a notice). AVIF keeps direct PQ input in PQ by default. Other HDR
+  with a notice). AVIF uses PQ for direct PQ input and HEIC/HEIF photos with
+  gain maps, promoting 8-bit photos to 10-bit HDR. Other HDR
   inputs default to an SDR base plus an ISO 21496-1 gain map.
 
 The package keeps the original AVIF conversion behavior (HDR detection,
@@ -96,7 +97,7 @@ imageconverter info input.heic
 imageconverter info input.heic --json
 imageconverter convert input.heic -o output.avif --verify full
 imageconverter convert - -o - --hdr-mode pq --speed 5 --quality 75 \
-  --depth 10 --yuv 444 --verify full < input.heic > output.avif
+  --depth 10 -y 444 --verify full < input.heic > output.avif
 cat input.heic | imageconverter convert - -o - > stream.avif
 imageconverter batch ./originals -o ./compressed --jobs 2 --threads 5 2> batch.log
 ```
@@ -114,7 +115,7 @@ imageconverter batch ./originals -o ./compressed --jobs 2 --threads 5 2> batch.l
 | `-q`, `--quality` | `75` (AVIF, HEIC, JPEG) | 0...100; rejected for PNG |
 | `-s`, `--speed` | 5 | 0...10; AVIF only |
 | `-d`, `--depth` | match input (closest supported if unavailable) | AVIF 8/10/12, HEIC 8/10, PNG 8/16, JPEG 8 |
-| `--yuv` | preserve for AVIF input, else `420` | 420, 422, 444; AVIF only |
+| `-y`, `--yuv` | preserve for AVIF input, else `420` | 420, 422, 444; AVIF only |
 | `--lossless` | off | AVIF (`quality 100`, `yuv 444`) or PNG (always lossless) |
 | `--gain-quality` | 80 | 0...100; AVIF gain-map output only |
 | `--gain-depth` | 10 | 8, 10, 12; AVIF gain-map output only |
@@ -123,7 +124,7 @@ imageconverter batch ./originals -o ./compressed --jobs 2 --threads 5 2> batch.l
 | `--max-width` / `--max-height` / `--max-long-edge` | none | positive integer, display orientation, downscale only |
 | `--max-megapixels` | none | decimal >= 0.000001, 1 MP = 1,000,000 pixels |
 | `--verify` | `header` | `header`, `full` |
-| `-y`, `--overwrite` | off | atomically overwrite an existing output file |
+| `--overwrite`, standalone `-y` | off | atomically overwrite an existing output file |
 | `--quiet` | off | suppress all output except errors |
 | `--verbose` | off | include extra details (such as default quality 75 and depth) |
 | `-t`, `--threads` | CPU count ÷ jobs | 1...CPU count |
@@ -160,8 +161,10 @@ HDR resolution rules:
 - `--dynamic-range sdr` produces a plain SDR file. Gain-map inputs reuse the SDR
   rendition stored in or reconstructed from the gain map. Direct PQ/HLG
   inputs use the selected tone mapper.
-- AVIF `--hdr-mode auto` preserves direct PQ input as BT.2020 PQ. Other HDR
-  inputs, explicit `--gain-*` options or a requested sRGB or Display P3 base
+- AVIF `--hdr-mode auto` uses BT.2020 PQ for direct PQ input and the HDR
+  rendition of HEIC/HEIF gain-map photos. This keeps highlights visible in
+  viewers that decode only the SDR base of gain-map AVIFs. Other HDR inputs,
+  explicit `--gain-*` options, 8-bit output or a requested sRGB or Display P3 base
   select an ISO gain map. Use `--hdr-mode gainmap` for an SDR base plus a gain
   map, or `--hdr-mode pq` / `--hdr-mode hlg` for direct HDR.
 - HEIC and PNG `auto` resolves to direct PQ, and explicit `hlg` or
@@ -315,8 +318,7 @@ luminance multiplier relative to SDR white (203 nits for PQ).
 
 - ISO 21496-1 gain maps are encoded by libavif/AOM (`avifRGBImageComputeGainMap`)
   from the SDR base and HDR alternate. Apple gain-map HEIC input is decoded
-  through Image I/O's SDR/HDR renditions and re-encoded as ISO gain map when
-  targeting AVIF; byte compatibility is not assumed.
+  into SDR and HDR renditions. Use `--hdr-mode gainmap` to encode both in AVIF.
 - For Apple auxiliary planes with explicit Adobe `hdrgm` 1.0 tags, the
   scalar path reads an 8-bit L008 plane, interpolates at pixel centers and
   applies the specified log gain, gamma and offsets in linear light.

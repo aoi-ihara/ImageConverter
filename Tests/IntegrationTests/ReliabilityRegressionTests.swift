@@ -587,7 +587,7 @@ private func relRunCLI(_ args: [String], stdin: Data? = nil) throws -> RelCLIRes
     getxattr(final.path, "com.imageconverter.receipt", $0.baseAddress, 32, 0, 0)
   }
   #expect(count == 32)
-  let staleKey = options.receiptKey.replacingOccurrences(of: "v6/", with: "v5/")
+  let staleKey = options.receiptKey.replacingOccurrences(of: "v7/", with: "v5/")
   #expect(staleKey != options.receiptKey)
   var staleHash = SHA256()
   staleHash.update(data: pixels)

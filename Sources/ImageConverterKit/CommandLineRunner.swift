@@ -41,10 +41,10 @@ public enum ImageConverterCLI {
       --color-space preserve|srgb|display-p3|bt2020 --tone-mapping reference-white|reinhard|hable
     Privacy: --metadata preserve|web|none (default preserve)
     Codec: -q/--quality 0..100 (default 75) -s/--speed 0..10 -d/--depth 8|10|12|16 (default: match input)
-      --yuv 420|422|444 --lossless [true|false] --gain-quality 0..100 --gain-depth 8|10|12
+      -y/--yuv 420|422|444 --lossless [true|false] --gain-quality 0..100 --gain-depth 8|10|12
       --gain-yuv 400|420|422|444 --gain-scale 1..64 (gain-* require AVIF gain map output)
     Output verification: --verify header|full (default header)
-    Output & logging: -o OUTPUT -y/--overwrite --quiet --verbose
+    Output & logging: -o OUTPUT --overwrite (-y without a value) --quiet --verbose
     Execution: -t/--threads N (convert/batch) -j/--jobs N (batch only)
     Resolution limits (downscale only, aspect preserved, display orientation):
       --max-width PX --max-height PX --max-long-edge PX --max-megapixels MP
@@ -60,7 +60,7 @@ public enum ImageConverterCLI {
     "-f": "--format",
     "-j": "--jobs",
     "-t": "--threads",
-    "-y": "--overwrite",
+    "-y": "--yuv",
   ]
 
   public static func normalizedPath(_ url: URL) -> String {
@@ -117,7 +117,18 @@ public enum ImageConverterCLI {
       if rawToken == "--help" || rawToken == "-h" {
         return nil
       }
-      let token = shortOptionAliases[rawToken] ?? rawToken
+      var token = shortOptionAliases[rawToken] ?? rawToken
+      // Keep the original standalone -y flag, including before an input path.
+      if rawToken == "-y" {
+        let next = args.dropFirst(index + 1).first
+        if let next, !next.hasPrefix("-") {
+          if inputPath == nil && parseYUV(next, allow400: false) == nil {
+            token = "--overwrite"
+          }
+        } else {
+          token = "--overwrite"
+        }
+      }
       if token == "--json" {
         guard command == "info" else { throw invalid(rawToken, "") }
         json = true

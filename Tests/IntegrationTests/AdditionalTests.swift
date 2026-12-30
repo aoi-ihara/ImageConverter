@@ -390,6 +390,14 @@ private func pqLinearGradientFixture(maxLinear: Float, width: Int = 64, height: 
   for input in [iso, apple] {
     var options = ConversionOptions()
     options.verify = .full
+    let direct = try ImageConverterEngine.convert(input, options: options)
+    let hdr = try ImageDecoders.decode(direct)
+    #expect(hdr.descriptor.codec == .avif && hdr.descriptor.bitDepth == 10)
+    #expect(hdr.descriptor.hdrRepresentation == .pq && !hdr.descriptor.gainMap.present)
+    let reference = try #require(ImageDecoders.decode(input).alternateHDR)
+    #expect(abs(hdr.base.peakChannel / reference.peakChannel - 1) < 0.1)
+
+    options.hdrMode = .gainmap
     let output = try ImageConverterEngine.convert(input, options: options)
     let descriptor = try ImageDecoders.probe(output)
     #expect(descriptor.codec == .avif && descriptor.gainMap.present)
@@ -964,6 +972,22 @@ private func runCLI(_ args: [String], stdin: Data? = nil) throws -> CLIResult {
   pngOptions.metadata = .none
   let pngRes = try ImageConverterEngine.convertWithResult(png, options: pngOptions)
   #expect(!pngRes.usedDefaultQuality && pngRes.qualityUsed == nil)
+}
+
+@Test func shortYUVDoesNotEnableOverwrite() throws {
+  for (command, input, output) in [("convert", "input.png", "out.avif"), ("batch", "in", "out")] {
+    for format in [YUVFormat.yuv420, .yuv422, .yuv444] {
+      let args = [command, input, "-o", output, "-y", format.rawValue]
+      let parsed = try #require(ImageConverterCLI.parse(args))
+      #expect(parsed.options.yuv == format)
+      #expect(!parsed.options.overwrite)
+    }
+  }
+  let both = try #require(ImageConverterCLI.parse(["convert", "-y", "444", "in.png", "-o", "out.avif", "-y"]))
+  #expect(both.options.yuv == .yuv444 && both.options.overwrite)
+  #expect(throws: Failure.self) {
+    _ = try ImageConverterCLI.parse(["convert", "in.png", "-o", "out.avif", "-y", "400"])
+  }
 }
 
 @Test func shortOptionsParseAndRejectV() throws {

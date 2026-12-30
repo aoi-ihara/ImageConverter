@@ -136,17 +136,13 @@ public enum ImageConverterEngine {
       case .pq: representation = .pq
       case .hlg: representation = .hlg
       case .auto:
-        // Keep direct PQ out of the SDR tone-mapping path unless the caller
-        // requests a gain map or an SDR base with different primaries.
-        if targetCodec != .avif {
-          representation = .pq
-        } else if input.hdrRepresentation == .pq && !options.hasGainMapOptions
+        // Image I/O may only render the SDR base of gain-map AVIFs. Store
+        // the reconstructed HDR rendition directly for gain-map HEIC photos.
+        let hdrPhoto = (input.codec == .heic || input.codec == .heif) && input.gainMap.present
+        let useDirectPQ = (input.hdrRepresentation == .pq || hdrPhoto)
+          && !options.hasGainMapOptions && options.depth != 8
           && (options.colorSpace == .preserve || options.colorSpace == .bt2020)
-        {
-          representation = .pq
-        } else {
-          representation = .gainmap
-        }
+        representation = targetCodec == .avif && !useDirectPQ ? .gainmap : .pq
       }
     } else {
       representation = .sdr
