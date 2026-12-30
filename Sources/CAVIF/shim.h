@@ -1,7 +1,8 @@
 #include <avif/avif.h>
 static inline int validMap(const avifGainMap *g) {
  if (!g || !g->image || !g->baseHdrHeadroom.d || !g->alternateHdrHeadroom.d ||
-     g->baseHdrHeadroom.n || !g->alternateHdrHeadroom.n) return 0;
+     (uint64_t)g->baseHdrHeadroom.n * g->alternateHdrHeadroom.d ==
+       (uint64_t)g->alternateHdrHeadroom.n * g->baseHdrHeadroom.d) return 0;
  for(int c=0;c<3;c++){
    if(!g->gainMapGamma[c].n || !g->gainMapGamma[c].d ||
       !g->baseOffset[c].d || !g->alternateOffset[c].d ||
