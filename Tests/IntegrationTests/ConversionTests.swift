@@ -120,6 +120,11 @@ func rendition(_ data: Data, _ request: CFString) throws -> CGImage {
     let reused = try convertBytes(out, options)
     for avif in [out, reused] {
       try AVIFSupport.read(avif, full: true) { ptr, _ in
+        if descriptor.hdrRepresentation == .pq {
+          #expect(ptr.pointee.transferCharacteristics == 16)
+          #expect(ptr.pointee.gainMap == nil)
+          return
+        }
         #expect(ptr.pointee.transferCharacteristics == 13)
         let g = try #require(ptr.pointee.gainMap?.pointee)
         #expect(g.image.pointee.width == 128)
@@ -231,6 +236,7 @@ func rendition(_ data: Data, _ request: CFString) throws -> CGImage {
     #expect(hdr.contentHeadroom > 1)
     let descriptor = try ImageDecoders.probe(input)
     var options = ConversionOptions()
+    options.hdrMode = .gainmap
     options.verify = .full
     let output = try convertBytes(input, options)
     try AVIFSupport.read(output, full: true) { image, _ in

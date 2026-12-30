@@ -284,8 +284,22 @@ private func pqLinearGradientFixture(maxLinear: Float, width: Int = 64, height: 
     #expect(descriptor.headroomStops ?? 0 > 1)
   }
 
-  // PNG -> AVIF default HDR output is a gain map, and --hdr-mode pq produces a
-  // direct PQ AVIF. A 16-bit PQ PNG falls back to 12-bit (closest supported by
+  // Auto keeps PQ at the requested depth, including at low quality.
+  var automatic = ConversionOptions()
+  automatic.depth = 10
+  automatic.quality = 25
+  automatic.verify = .full
+  let direct = try ImageConverterEngine.convert(pqPNG, options: automatic)
+  let decoded = try ImageDecoders.decode(direct)
+  #expect(decoded.descriptor.hdrRepresentation == .pq)
+  #expect(decoded.descriptor.color.transfer == .pq && decoded.descriptor.bitDepth == 10)
+  #expect(!decoded.descriptor.gainMap.present && decoded.base.peakChannel > 1.5)
+
+  automatic.gainScale = 2
+  let mapped = try ImageConverterEngine.convert(pqPNG, options: automatic)
+  #expect(try ImageDecoders.probe(mapped).gainMap.present)
+
+  // A 16-bit PQ PNG falls back to 12-bit (closest supported by
   // AVIF). Verify its decoded HDR peak via libavif, and check Image I/O's
   // calculatedContentHeadroom at 10-bit (macOS Image I/O mis-scales 12-bit PQ
   // AVIF into 16-bit CGImage; see ConversionTests.resizedHDR).

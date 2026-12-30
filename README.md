@@ -14,8 +14,8 @@ cannot actually satisfy.
   conversion options copy the input bytes unchanged without decoding. When
   re-encoding, quality defaults to 75 across lossy formats (AVIF, HEIC, JPEG)
   and bit depth follows the input (falling back to the closest supported depth
-  with a notice). HDR input defaults to an SDR base plus an ISO 21496-1 gain
-  map for AVIF.
+  with a notice). AVIF keeps direct PQ input in PQ by default. Other HDR
+  inputs default to an SDR base plus an ISO 21496-1 gain map.
 
 The package keeps the original AVIF conversion behavior (HDR detection,
 PQ/HLG handling, ISO gain maps, EXIF/XMP/orientation, resolution limits, atomic
@@ -160,8 +160,11 @@ HDR resolution rules:
 - `--dynamic-range sdr` produces a plain SDR file. Gain-map inputs reuse the SDR
   rendition stored in or reconstructed from the gain map. Direct PQ/HLG
   inputs use the selected tone mapper.
-- AVIF `--hdr-mode auto`/`gainmap` writes an ISO gain map; `pq`/`hlg` writes
-  direct HDR. HEIC and PNG `auto` resolves to direct PQ, and explicit `hlg` or
+- AVIF `--hdr-mode auto` preserves direct PQ input as BT.2020 PQ. Other HDR
+  inputs, explicit `--gain-*` options or a requested sRGB or Display P3 base
+  select an ISO gain map. Use `--hdr-mode gainmap` for an SDR base plus a gain
+  map, or `--hdr-mode pq` / `--hdr-mode hlg` for direct HDR.
+- HEIC and PNG `auto` resolves to direct PQ, and explicit `hlg` or
   `gainmap` is rejected. JPEG HDR is rejected.
 - Direct PQ/HLG output requires BT.2020 primaries; non-BT.2020 `--color-space`
   with direct HDR is rejected. HDR depth must be at least 10 (PNG must be 16).

@@ -444,10 +444,11 @@ public struct ConversionOptions: Sendable, Equatable {
       || depth != nil
       || yuv != nil
       || lossless != nil
-      || gainQuality != nil
-      || gainDepth != nil
-      || gainYUV != nil
-      || gainScale != nil
+      || hasGainMapOptions
+  }
+
+  public var hasGainMapOptions: Bool {
+    gainQuality != nil || gainDepth != nil || gainYUV != nil || gainScale != nil
   }
 
   /// Stable key persisted in the resume receipt. It deliberately excludes the
@@ -479,7 +480,7 @@ public struct ConversionOptions: Sendable, Equatable {
     // Bump the prefix whenever pixel processing, color conversion, tone
     // mapping, metadata filtering or verification semantics change so stale
     // resumed outputs cannot silently pass the receipt check.
-    return "v5/\(fields)\(limitsPart)"
+    return "v6/\(fields)\(limitsPart)"
   }
 }
 

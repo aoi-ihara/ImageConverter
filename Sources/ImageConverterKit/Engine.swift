@@ -136,10 +136,17 @@ public enum ImageConverterEngine {
       case .pq: representation = .pq
       case .hlg: representation = .hlg
       case .auto:
-        // Historical default and the most compatible HDR AVIF representation
-        // is an SDR base + ISO gain map. Image I/O formats support only direct
-        // PQ output in this implementation.
-        representation = targetCodec == .avif ? .gainmap : .pq
+        // Keep direct PQ out of the SDR tone-mapping path unless the caller
+        // requests a gain map or an SDR base with different primaries.
+        if targetCodec != .avif {
+          representation = .pq
+        } else if input.hdrRepresentation == .pq && !options.hasGainMapOptions
+          && (options.colorSpace == .preserve || options.colorSpace == .bt2020)
+        {
+          representation = .pq
+        } else {
+          representation = .gainmap
+        }
       }
     } else {
       representation = .sdr

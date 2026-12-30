@@ -110,10 +110,7 @@ public enum ImageEncoders {
         throw Failure("--lossless is not supported for \(codec.displayName)")
       }
     }
-    let gainOptionsGiven =
-      options.gainQuality != nil || options.gainDepth != nil || options.gainYUV != nil
-      || options.gainScale != nil
-    if gainOptionsGiven {
+    if options.hasGainMapOptions {
       guard cap.supportsISOGainMap else {
         throw Failure("--gain-* options are only supported for AVIF gain map output")
       }
