@@ -120,7 +120,7 @@ func rendition(_ data: Data, _ request: CFString) throws -> CGImage {
     let reused = try convertBytes(out, options)
     for avif in [out, reused] {
       try AVIFSupport.read(avif, full: true) { ptr, _ in
-        if descriptor.hdrRepresentation == .pq || descriptor.gainMap.present {
+        if descriptor.hdrRepresentation == .pq {
           #expect(ptr.pointee.transferCharacteristics == 16)
           #expect(ptr.pointee.gainMap == nil)
           return
@@ -296,6 +296,8 @@ func rendition(_ data: Data, _ request: CFString) throws -> CGImage {
     context.heifRepresentation(
       of: base, format: .RGBA8, colorSpace: space, options: [.hdrImage: bright]))
   var options = ConversionOptions()
+  // Exercise direct HDR in Image I/O even when it only renders the SDR base of gain-map AVIF.
+  options.hdrMode = .pq
   options.verify = .full
   let output = try convertBytes(data, options)
 
@@ -453,11 +455,9 @@ func rendition(_ data: Data, _ request: CFString) throws -> CGImage {
   let input = try #require(
     context.heifRepresentation(
       of: base, format: .RGBA8, colorSpace: space, options: [.hdrImage: bright]))
-  var mapped = ConversionOptions()
-  mapped.hdrMode = .gainmap
-  let adaptive = try convertBytes(input, mapped)
+  let adaptive = try convertBytes(input)
   for bytes in [input, adaptive] {
-    var options = mapped
+    var options = ConversionOptions()
     options.verify = .full
     options.limits = ResolutionLimits(longEdge: 128)
     let result = try convertBytes(bytes, options)

@@ -67,7 +67,7 @@ import Testing
 @Test func receiptKeyIsStableAndIgnoresScheduling() {
   var options = ConversionOptions()
   let base = options.receiptKey
-  #expect(base.hasPrefix("v7/"))
+  #expect(base.hasPrefix("v8/"))
   options.threads = 8
   #expect(options.receiptKey == base)
   options.maxPixels = 42

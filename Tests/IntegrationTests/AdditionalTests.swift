@@ -390,19 +390,19 @@ private func pqLinearGradientFixture(maxLinear: Float, width: Int = 64, height: 
   for input in [iso, apple] {
     var options = ConversionOptions()
     options.verify = .full
+    let output = try ImageConverterEngine.convert(input, options: options)
+    let descriptor = try ImageDecoders.probe(output)
+    #expect(descriptor.codec == .avif && descriptor.gainMap.present)
+    #expect(descriptor.hdrRepresentation == .isoGainMap)
+    #expect(descriptor.headroomStops ?? 0 > 0)
+
+    options.hdrMode = .pq
     let direct = try ImageConverterEngine.convert(input, options: options)
     let hdr = try ImageDecoders.decode(direct)
     #expect(hdr.descriptor.codec == .avif && hdr.descriptor.bitDepth == 10)
     #expect(hdr.descriptor.hdrRepresentation == .pq && !hdr.descriptor.gainMap.present)
     let reference = try #require(ImageDecoders.decode(input).alternateHDR)
     #expect(abs(hdr.base.peakChannel / reference.peakChannel - 1) < 0.1)
-
-    options.hdrMode = .gainmap
-    let output = try ImageConverterEngine.convert(input, options: options)
-    let descriptor = try ImageDecoders.probe(output)
-    #expect(descriptor.codec == .avif && descriptor.gainMap.present)
-    #expect(descriptor.hdrRepresentation == .isoGainMap)
-    #expect(descriptor.headroomStops ?? 0 > 0)
 
     // HDR -> SDR reuses the SDR base rendition already present in the gain map
     // instead of applying a tone curve. The result is a plain SDR AVIF.
@@ -978,12 +978,12 @@ private func runCLI(_ args: [String], stdin: Data? = nil) throws -> CLIResult {
   for (command, input, output) in [("convert", "input.png", "out.avif"), ("batch", "in", "out")] {
     for format in [YUVFormat.yuv420, .yuv422, .yuv444] {
       let args = [command, input, "-o", output, "-y", format.rawValue]
-      let parsed = try #require(ImageConverterCLI.parse(args))
+      let parsed = try #require(try ImageConverterCLI.parse(args))
       #expect(parsed.options.yuv == format)
       #expect(!parsed.options.overwrite)
     }
   }
-  let both = try #require(ImageConverterCLI.parse(["convert", "-y", "444", "in.png", "-o", "out.avif", "-y"]))
+  let both = try #require(try ImageConverterCLI.parse(["convert", "-y", "444", "in.png", "-o", "out.avif", "-y"]))
   #expect(both.options.yuv == .yuv444 && both.options.overwrite)
   #expect(throws: Failure.self) {
     _ = try ImageConverterCLI.parse(["convert", "in.png", "-o", "out.avif", "-y", "400"])
@@ -1032,7 +1032,8 @@ private func runCLI(_ args: [String], stdin: Data? = nil) throws -> CLIResult {
   #expect(helpText.contains("-f/--format"))
   #expect(helpText.contains("-j/--jobs"))
   #expect(helpText.contains("-t/--threads"))
-  #expect(helpText.contains("-y/--overwrite"))
+  #expect(helpText.contains("-y/--yuv"))
+  #expect(helpText.contains("--overwrite (-y without a value)"))
   #expect(helpText.contains("--quiet"))
   #expect(helpText.contains("original image characteristics are preserved"))
 }
