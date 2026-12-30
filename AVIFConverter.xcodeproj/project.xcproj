@@ -11,20 +11,20 @@
     ],
   },
   "files": [
-    { "kind": "folder", "path": "ImageConverter", "target-membership": [ "ImageConverter" ] },
+    { "kind": "folder", "path": "AVIFConverter", "target-membership": [ "AVIFConverter" ] },
     {
       "kind": "group",
       "name": "Products",
       "children": [
-        { "path": "<PRODUCTS>/ImageConverter", "id": "E71BA2B930E3D94B004304E9", "type": "compiled.mach-o.executable", "index": false },
+        { "path": "<PRODUCTS>/AVIFConverter", "id": "E71BA2B930E3D94B004304E9", "type": "compiled.mach-o.executable", "index": false },
       ],
     },
   ],
   "targets": [
     {
-      "name": "ImageConverter",
+      "name": "AVIFConverter",
       "id": "E71BA2B830E3D94B004304E9",
-      "product": "Products/ImageConverter",
+      "product": "Products/AVIFConverter",
       "product-type": "tool",
       "build-phases": [
         "compile-sources",
@@ -38,20 +38,14 @@
       ],
       "build-settings": {
         "CODE_SIGN_STYLE": "Automatic",
+        "SWIFT_INCLUDE_PATHS": "$(SRCROOT)/Sources/CAVIF",
+        "HEADER_SEARCH_PATHS": "/opt/homebrew/include /usr/local/include",
+        "LIBRARY_SEARCH_PATHS": "/opt/homebrew/lib /usr/local/lib",
+        "OTHER_LDFLAGS": "-lavif",
         "DEVELOPMENT_TEAM": "V384Q66YKG",
         "ENABLE_HARDENED_RUNTIME": "YES",
-        "HEADER_SEARCH_PATHS": [
-          "/opt/homebrew/include",
-          "/usr/local/include",
-        ],
-        "LIBRARY_SEARCH_PATHS": [
-          "/opt/homebrew/lib",
-          "/usr/local/lib",
-        ],
-        "OTHER_LDFLAGS": "-lavif",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "SWIFT_APPROACHABLE_CONCURRENCY": "YES",
-        "SWIFT_INCLUDE_PATHS": "$(SRCROOT)/Sources/CAVIF",
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "6.0",
       },
