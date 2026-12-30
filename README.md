@@ -39,7 +39,7 @@ avifconverter convert input.png -o detail.avif --quality 75 --yuv 444 --depth 12
 |--speed|5|0〜10|
 |--depth / --gain-depth|10 / 10|8、10、12|
 |--yuv / --gain-yuv|420 / 444|420、422、444。Gain Mapのみ400も可|
-|--hdr-mode|gainmap|gainmap、pq|
+|--hdr-mode|auto|auto、gainmap、pq|
 |--gain-scale|2|1〜64。各辺を整数除算、最小1画素|
 |--verify|header|header、full|
 |--jobs|2（CPU数以下）|batchのみ、1〜論理CPU数|
@@ -65,7 +65,7 @@ avifconverter batch ./originals -o ./web --max-width 3000 --max-height 2400 --ma
 
 ## HDRの表示方式
 
-標準の `--hdr-mode gainmap` はSDRベースとISO Gain Mapを格納します。標準読み込みでSDRが表示されるアプリ向けには、`avifconverter convert input.heic -o output.avif --hdr-mode pq --verify full` でHDRを直接記録できます。PQはBT.2020の10または12ビットで、SDR表示時の明るさはビューアのトーンマッピングに依存します。PQ出力ではGain Map用の品質・サイズ設定は使いません。SDR入力はSDRで保存します。
+標準の `--hdr-mode auto` はPQのPNGをPQで保存し、その他のHDR入力にはGain Mapを使います。`--hdr-mode gainmap` はSDRベースとISO Gain Mapを格納します。標準読み込みでSDRが表示されるアプリ向けには、`avifconverter convert input.heic -o output.avif --hdr-mode pq --verify full` でHDRを直接記録できます。PQはBT.2020の10または12ビットで、SDR表示時の明るさはビューアのトーンマッピングに依存します。PQ出力ではGain Map用の品質・サイズ設定は使いません。SDR入力はSDRで保存します。
 
 ## 入力と処理
 
@@ -73,7 +73,7 @@ avifconverter batch ./originals -o ./web --max-width 3000 --max-height 2400 --ma
 - Decoder.swift は符号化形式、色空間のPQ/HLG特性、ヘッドルーム、Apple/ISO補助画像を調べます。AVIFではlibavifのCICPも参照します。infoのICCサイズはImage I/Oが構成したプロファイルを含む場合があります。AVIF以外では生のCICPや元のXMPパケットの有無を常に取得できません。
 - SDRはGain Mapを作りません。sRGB、Display P3は伝達特性13、原色1または12。その他の対応RGB SDRはICCを保持して原色と伝達特性を未指定にします。グレースケール、CMYK、浮動小数点などはRGBに変換する場合があります。
 - [AppleのAdaptive HDR解説](https://developer.apple.com/videos/play/wwdc2024/10177/)のとおり、ISO方式はHDRとSDRの比を対数で表し、再構成に必要なパラメーターを持ちます。従来のApple補助画像とは格納方法・補正情報が異なるため、バイト列の互換性を仮定しません。HEIC等では元のSDRベースを使い、Image I/OのDecodeToHDRで復元した画像との組から再計算します。元のヘッドルーム値や補正曲線の完全な複製ではありません。
-- PQ/HLGの直接符号化ではDecodeToSDRを使います。HDR側は共有のCIContextでBT.2020 PQの16ビットRGBAに直接描画し、ハイライトの圧縮を防ぎます。GainMap.swift でavifRGBImageComputeGainMapを呼び、ISO 21496-1のGain Mapを作ります。[libavifの再構成処理](https://github.com/AOMediaCodec/libavif/blob/v1.4.2/src/gainmap.c)はICC付き画像を拒否するので、新規生成するHDRには標準のCICPを使います。復元不能、SDR取得失敗、有効なHDRヘッドルームなしの場合はエラーです。OSが認識しない独自HDR形式の検出は保証できません。
+- PQ/HLG入力からGain Mapを作る場合はDecodeToSDRを使います。HDR側は共有のCIContextでBT.2020 PQの16ビットRGBAに直接描画し、ハイライトの圧縮を防ぎます。GainMap.swift でavifRGBImageComputeGainMapを呼び、ISO 21496-1のGain Mapを作ります。[libavifの再構成処理](https://github.com/AOMediaCodec/libavif/blob/v1.4.2/src/gainmap.c)はICC付き画像を拒否するので、新規生成するHDRには標準のCICPを使います。復元不能、SDR取得失敗、有効なHDRヘッドルームなしの場合はエラーです。OSが認識しない独自HDR形式の検出は保証できません。
 - SDRベースのGain Map付きAVIFでは、デコード済みのマップと補正情報を再利用し、指定が異なるときのみサイズや画素形式を変換します。再圧縮は発生します。HDRベースの逆方向マップには対応しません。既存ICCを維持したAVIFはビューアによってHDR再構成できない場合があります。
 - Metadata.swift はImage I/OのExif、GPS、TIFF、ExifAuxをシリアライズします。Exif用にメモリ上で1画素のJPEGを作りAPP1からTIFFを取り出し、寸法を補正します。写真本体の中間ファイルは作りません。XMPはImage I/Oのメタデータから再構成し、古い色指定などを除去します。画素を回転せずExifからlibavifに回転・反転を設定させます。独自タグ、MakerNote、埋め込みサムネイル、編集履歴、巨大なExif、すべてのXMP名前空間の保持は保証できません。位置情報も出力に残るので共有に注意してください。
 

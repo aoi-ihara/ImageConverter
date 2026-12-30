@@ -8,14 +8,14 @@ struct Failure: Error, CustomStringConvertible {
 func check(_ result: avifResult) throws {
   if result != AVIF_RESULT_OK { throw Failure(String(cString: avifResultToString(result))) }
 }
-enum HDRMode: String, Sendable { case gainmap, pq }
+enum HDRMode: String, Sendable { case auto, gainmap, pq }
 
 struct Settings: Sendable {
   var speed: Int32 = 5, quality: Int32 = 64, gainQuality: Int32 = 80
   var depth: UInt32 = 10, gainDepth: UInt32 = 10, scale: UInt32 = 2
   var format = AVIF_PIXEL_FORMAT_YUV420, gainFormat = AVIF_PIXEL_FORMAT_YUV444
   var threads: Int32 = 1
-  var hdrMode: HDRMode = .gainmap
+  var hdrMode: HDRMode = .auto
   var full = false
   var maxPixels = 100_000_000
   var limits = ResolutionLimits()

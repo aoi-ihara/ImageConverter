@@ -10,7 +10,7 @@ let usage = """
   Use - for stdin/stdout with convert.
   --quality 64 --speed 5 --depth 10 --yuv 420
   --gain-quality 80 --gain-depth 10 --gain-yuv 444 --gain-scale 2
-  --hdr-mode gainmap|pq --verify header|full --jobs N --threads N
+  --hdr-mode auto|gainmap|pq --verify header|full --jobs N --threads N
   convert/batch: preserve resolution by default. Combine optional limits to downscale only:
   --max-megapixels MP (decimal, minimum 0.000001, 1 MP = 1,000,000 pixels)
   --max-width PX --max-height PX --max-long-edge PX (positive integers, displayed orientation)

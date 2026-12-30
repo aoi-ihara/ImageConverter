@@ -75,6 +75,24 @@ private func fixture(
   }
 }
 
+@Test func pqPNG() throws {
+  let space = try #require(CGColorSpace(name: CGColorSpace.itur_2100_PQ))
+  let bright = CIImage(color: CIColor(red: 4, green: 4, blue: 4))
+    .cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+  let input = try #require(CIContext().pngRepresentation(of: bright, format: .RGBA16, colorSpace: space))
+  let output = try convert(input, Settings(full: true))
+  try readAVIF(output, full: true, threads: 1) { image, _ in
+    #expect(image.pointee.colorPrimaries == 9)
+    #expect(image.pointee.transferCharacteristics == 16)
+    #expect(image.pointee.matrixCoefficients == 9)
+    #expect(image.pointee.gainMap == nil)
+  }
+  let mapped = try convert(input, Settings(hdrMode: .gainmap))
+  try readAVIF(mapped, full: true, threads: 1) { image, _ in
+    #expect(image.pointee.gainMap != nil)
+  }
+}
+
 @Test func hdr() throws {
   let context = CIContext()
   let base = try #require(CIImage(data: fixture(CGColorSpace.displayP3)))

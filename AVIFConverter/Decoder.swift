@@ -112,7 +112,9 @@ func convert(_ data: Data, _ o: Settings) throws -> Data {
     if let result { return result }
   }
   let photo = try Photo(data, forceHDR: forceHDR, maxPixels: o.maxPixels)
-  if photo.hdr && o.hdrMode == .pq { return try encodePQ(photo, o) }
+  let preservePQ = o.hdrMode == .auto && CGImageSourceGetType(photo.source) == "public.png" as CFString
+    && CGColorSpaceIsPQBased(photo.original.colorSpace!)
+  if preservePQ || (photo.hdr && o.hdrMode == .pq) { return try encodePQ(photo, o) }
   let base = try photo.direct ? photo.rendition(kCGImageSourceDecodeToSDR) : photo.original
   let size = photo.dimensions(o.limits)
   guard let cs = base.colorSpace, !CGColorSpaceUsesITUR_2100TF(cs), base.contentHeadroom <= 1,
