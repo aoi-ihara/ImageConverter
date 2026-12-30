@@ -1,0 +1,5 @@
+module CAVIF [system] {
+ header "shim.h"
+ link "avif"
+ export *
+}
