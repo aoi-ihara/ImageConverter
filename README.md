@@ -27,7 +27,7 @@ Requirements:
   in Xcode or use the command line.
 
 ```sh
-brew install libavif aom pkgconf
+brew install libavif pkgconf
 pkg-config --modversion libavif
 swift build -c release
 swift test
@@ -85,6 +85,8 @@ published atomically and never overwrites an existing path.
 imageconverter info input.heic
 imageconverter info input.heic --json
 imageconverter convert input.heic -o output.avif --verify full
+imageconverter convert - -o - --hdr-mode pq --speed 5 --quality 75 \
+  --depth 10 --yuv 444 --verify full < input.heic > output.avif
 cat input.heic | imageconverter convert - -o - > stream.avif
 imageconverter batch ./originals -o ./compressed --jobs 2 --threads 5 2> batch.log
 ```
@@ -137,8 +139,8 @@ HDR resolution rules:
 - `--dynamic-range hdr` requires an HDR input; SDR cannot be promoted without an
   HDR source and is rejected.
 - `--dynamic-range sdr` produces a plain SDR file. Gain-map inputs reuse the SDR
-  base already stored in the gain map; direct PQ/HLG inputs use the selected
-  tone mapper.
+  rendition stored in or reconstructed from the gain map. Direct PQ/HLG
+  inputs use the selected tone mapper.
 - AVIF `--hdr-mode auto`/`gainmap` writes an ISO gain map; `pq`/`hlg` writes
   direct HDR. HEIC and PNG `auto` resolves to direct PQ, and explicit `hlg` or
   `gainmap` is rejected. JPEG HDR is rejected.
@@ -151,11 +153,20 @@ HDR resolution rules:
 
 - Display P3 and BT.2020 SDR are preserved as SDR; they are **not** treated as
   HDR merely because of their primaries or bit depth.
-- `--color-space` remaps pixels in linear light. A preserved ICC profile is
-  written only when the source primaries are kept and the output is SDR/HDR with
-  matching color signaling; explicit remapping drops the stale ICC.
-- HDR outputs use CICP/gain-map signaling and do not write a conflicting source
-  ICC. Custom/unknown ICC input is rendered through Core Image/ColorSync.
+- Pixel conversion uses linear BT.2020/D65. A validated RGB ICC describes the
+  source. Explicit container CICP must agree with its primaries and transfer.
+  PNG iCCP/cICP and primary HEIF item properties are checked before accepting
+  Image I/O's resolved color space. AVIF uses libavif's ICC and CICP fields.
+  Without an ICC, a recognized complete CICP or named color space is required.
+  BT.709 and sRGB use distinct transfer curves (CICP 1 and 13 respectively).
+- Standard outputs use a canonical profile for the **output** primaries,
+  D65 white and transfer, or equivalent container signaling. PQ/HLG → SDR
+  replaces the HDR profile with the SDR profile. AVIF gain maps use CICP
+  for both renditions because libavif cannot apply a map with a base ICC.
+- Custom RGB ICC data is interpreted through ColorSync. Preserving a custom
+  SDR space requires rendering back into it and verifying the exact bytes.
+  An ambiguous custom profile plus explicit CICP, a conflicting profile or
+  an unsupported representation fails conversion.
 - Core Image color conversion can produce tiny negative linear components for
   saturated colors; `renderCGImageToLinear` clamps those to zero (physical light)
   while keeping HDR highlights above 1.0.
@@ -165,11 +176,14 @@ HDR resolution rules:
 Tone mapping operates in linear light and scales RGB together by the mapped
 maximum channel, preserving hue/chromaticity and leaving alpha unchanged.
 
-- **reference-white** (default): knee `k = 0.95`. Below the knee
-  `f(x) = x`; above it
-  `f(x) = k + (1 - k) * (1 - exp(-(x - k) / (1 - k)))`.
-  Values below 0.95 of SDR white are preserved exactly, above-knee highlights
-  roll off smoothly and asymptotically toward 1.0 instead of hard clipping.
+- **reference-white** (default): preserve `x ≤ 0.95`. For larger values,
+  `t = (x - 0.95) / 0.05` and `f(x) = 0.95 + 0.05 × t / (t + 4)`.
+  The previous exponential shoulder compressed clouds and bright lamps into
+  nearly identical values. At 1.5×, 2× and 4× SDR white the old curve produced
+  0.999999, ~1 and ~1. The new curve produces 0.98667, 0.99200 and 0.99692
+  (8-bit sRGB codes 253, 254 and 255). The fixed curve trades some contrast
+  just above the knee for highlight separation. The encoder compresses
+  out-of-gamut chroma toward neutral in the target space.
 - **reinhard**: white point `W = max(peak channel, 2^sourceHeadroomStops)`;
   `f(x) = x * (1 + x / W²) / (1 + x)`.
 - **hable**: standard Hable constants
@@ -187,11 +201,10 @@ orientation/alpha. Metadata policy controls descriptive tags only.
 
 - **preserve** (default): keeps supported EXIF, GPS, TIFF, ExifAux, MakerNote,
   XMP and embedded thumbnails subject to Image I/O/libavif container limits.
-- **web**: removes GPS, creator/artist/copyright, dates/times, serial numbers,
-  camera owner/lens identifying fields, software/edit history, MakerNote,
-  UserComment and thumbnail references. Keeps orientation and neutral container
-  display fields. Filtering is best-effort for arbitrary custom XMP namespaces;
-  inspect shared derivatives.
+- **web**: drops the entire XMP tree, including unknown namespaces and
+  nested properties, GPS, ExifAux, MakerNote, serial numbers, dates and
+  thumbnails. Only selected camera settings and the TIFF model can accompany
+  essential display fields. PNG export also strips synthesized XMP chunks.
 - **none**: writes no EXIF/XMP descriptive tags. Orientation is still preserved
   through container transform/Exif orientation, and display/color signaling
   remains intact.
@@ -206,7 +219,7 @@ essential under every policy. Resized outputs update stored Exif/XMP dimensions.
 `convert` and `batch` keep input dimensions unless a limit is supplied.
 Limits only downscale, preserve aspect ratio and never crop or upscale. Width
 and height are evaluated in display orientation (after Exif/AVIF rotation).
-Multiple limits choose the largest size satisfying all of them, rounded to
+Multiple limits choose the largest size satisfying every constraint, rounded to
 nearest integer pixels (minimum 1) after picking the long side. Memory-budget
 checks apply to the original input dimensions before resizing.
 
@@ -282,15 +295,21 @@ luminance multiplier relative to SDR white (203 nits for PQ).
   from the SDR base and HDR alternate. Apple gain-map HEIC input is decoded
   through Image I/O's SDR/HDR renditions and re-encoded as ISO gain map when
   targeting AVIF; byte compatibility is not assumed.
-- Gain-map input to SDR output reuses the stored SDR base directly. Direct HDR
-  input converted to gain-map output uses the selected tone mapper for the SDR
-  base. Gain-map output is verified to contain a valid map and HDR signaling.
-- Output verification (`--verify header|full`) re-parses the encoded container
-  and checks dimensions/codec/signaling; `full` also decodes all pixels and gain
-  map alternate and validates finite/non-negative values and alpha range. It
-  does not visually compare source and output or prove perceptual equality.
-- AVIF encoding additionally validates resulting header fields and, in `full`
-  mode, the decoded gain map through libavif.
+- For SDR output use the SDR rendition, including reconstruction from an HDR
+  primary when alternate headroom is zero. Direct HDR needs tone mapping.
+  Full decoding normalizes the two renditions to an SDR base and HDR alternate.
+  Unsupported gain-map metadata or missing HDR reconstruction causes an error.
+- `--verify header` checks container, raster and display dimensions, orientation,
+  stored depth, alpha, range, primaries, transfer, white point, ICC/CICP,
+  auxiliary dimensions/depth, headroom and requested metadata policy. Image I/O
+  may load image or auxiliary data to report this information. Conversion checks
+  the result against the requested output before publishing. Standalone
+  `verify` checks the file's internal consistency without a conversion request.
+- `--verify full` also decodes both renditions where applicable and checks
+  dimensions, finite pixels, RGB and alpha ranges. When the source rendition
+  exceeds 1.5× SDR white, a decoded HDR peak at or below 1.05× fails conversion.
+  Dark PQ/HLG content can lack highlight pixels. Headroom metadata is checked
+  where available. These checks cannot establish perceptual equivalence.
 
 ## Batch and resume
 
@@ -306,10 +325,12 @@ followed and overlapping input/output trees are rejected.
   input bytes + conversion options + output bytes, then published with an
   exclusive rename. Existing paths are never overwritten.
 - Rerunning with identical input/options skips outputs whose receipt matches.
-  Changed content/options or a missing receipt is a collision error, not an
-  overwrite. Interrupted `.partial` files are ignored.
+  Receipt version `v4` invalidates earlier engine output after color, gain-map,
+  metadata and tone curve changes. A missing, stale or mismatched receipt
+  causes an error and protects the existing file. Interrupted `.partial` files are ignored.
 - Progress, per-file errors, elapsed time and size summary are written to stderr;
-  any file error exits with status 1.
+  any file error exits with status 1. Empty or unsupported-only directories
+  finish successfully. Output collisions are rejected before workers start.
 - Parallelism is bounded by `--jobs`, with per-image thread budget inside the
   job. Per-image pixel budget is `min(100M, physicalMemory / 192 / jobs)`
   (approximate memory guard, not a hard RSS limit). Use `--jobs 1` for very
@@ -320,8 +341,14 @@ Requires filesystems supporting extended attributes and exclusive rename
 
 ## Tests and benchmarks
 
-`swift test` currently runs **38 tests**: 26 integration tests plus 4 tests each
-in `ImageCoreTests`, `ImageProcessingTests` and `ImageEncoderTests`.
+The macOS workflow runs `swift test` and `swift build -c release`. To repeat
+the photographic checks with pinned [libavif test data](https://github.com/AOMediaCodec/libavif/tree/main/tests/data),
+run `brew install imagemagick` and `bash Tests/photographs.sh`. The script
+uses a temporary directory, tests SDR PNG and HDR AVIF output, invokes
+`sips` and `avifdec`, and compares opposite gain-map base renditions with
+ImageMagick. The two SDR results had normalized mean absolute error 0.0137
+on this machine (regression limit 0.035). This measures agreement between
+two compressed renditions, including differences in their source encoding.
 
 Coverage includes:
 
@@ -338,29 +365,40 @@ Coverage includes:
 
 ### Benchmark
 
-Measured in release mode on Apple M5 (10 logical CPUs, 24 GiB RAM, macOS 27.4)
-with two synthetic 4032×3024 striped JPEGs (sRGB and Display P3, 831,628 bytes
-total). The machine was under background load, so timings are rough:
+Release binaries from the original PR (`90c9729`) and this revision, measured
+with `/usr/bin/time -l` on Apple M5. Each cell gives the median of three runs,
+alternating the order. Inputs were sRGB gradient JPEGs generated with
+ImageMagick, quality 92. Both versions used AVIF with
+`--threads 4 --speed 5 --quality 75 --depth 10 --yuv 444` and no resizing.
 
-| Run | Verification | Wall time | Max RSS | Output/input |
+| Raster | Verify | Seconds before → after | Peak RSS MiB before → after | Bytes before → after |
 | --- | --- | ---: | ---: | ---: |
-| batch `--jobs 1 --threads 10` | header | ~11.1 s | ~815 MiB | 10.72% |
-| batch `--jobs 2 --threads 5` | header | ~9.7 s | ~1116 MiB | 10.72% |
-| batch `--jobs 2 --threads 5` | full | ~6.5 s | ~1772 MiB | 10.72% |
+| 4032×3024 | header | 1.57 → 1.40 | 940.7 → 942.9 | 9,830 → 9,830 |
+| 4032×3024 | full | 1.75 → 1.53 | 1129.6 → 943.7 | 9,830 → 9,830 |
+| 6000×4000 | header | 2.96 → 2.74 | 1605.6 → 1605.8 | 12,056 → 12,056 |
+| 6000×4000 | full | 3.35 → 3.00 | 1972.7 → 1606.6 | 12,056 → 12,056 |
 
-Single 4032×3024 sRGB JPEG → `--verify full` (one run): AVIF ~6.6 s (45 KB),
-HEIC ~2.0 s (237 KB), PNG ~3.4 s (1.93 MB), JPEG ~1.7 s (349 KB). Synthetic
-patterns are not representative of photographic compression ratios or real-world
-throughput.
+Full verification releases the input's linear buffers before decoding the
+output. Peak RSS fell by 16–19% in these runs. Header RSS was nearly flat.
+The gradients compress readily. These measurements cover a single process
+and do not predict camera-image compression or the peak of concurrent jobs.
 
 ## Limitations and unverified items
 
+- Sony ARW and other camera RAW files have no supported development pipeline.
+  TIFF-based RAW can share a file signature with TIFF. The decoder rejects
+  types that Image I/O identifies as camera RAW, and batch skips RAW extensions.
+  Develop to a tagged RGB TIFF, PNG or JPEG before converting.
+- HEIC and PNG output depend on the installed Image I/O encoder. A container,
+  sample depth or color mismatch fails before publication. HEIF, TIFF and WebP
+  are input-only. Native Apple gain-map encoding is unavailable.
+
+
 - Verified only on macOS 27.4 / Apple Silicon / Swift 6.4.4 / libavif 1.4.2.
   Older macOS, other architectures, Linux and Windows are unverified.
-- Apple gain-map input was verified with a synthetic Apple gain-map HEIC. Real
+- Apple gain-map tests cover a synthetic HEIC and an external JPEG fixture. Real
   iPhone/Apple Photos captures, actual hardware HDR rendering and third-party
-  viewer compatibility are unverified. Apple-style gain-map **encoding** is not
-  implemented; only ISO gain-map AVIF output is supported.
+  viewer compatibility are unverified.
 - Direct PQ signaling in Image I/O HEIC/PNG and 10/16-bit profiles depends on
   platform support; viewer behavior outside this environment is unverified.
 - Lossless AVIF means quality 100 + 4:4:4 and is not guaranteed bit-exact due to
@@ -369,13 +407,11 @@ throughput.
   floating-point inputs may be converted to RGB by Image I/O; exotic profiles
   and unsupported codecs are errors or best-effort.
 - Metadata preservation/filtering is limited by Image I/O/libavif and best-effort
-  for custom XMP namespaces, MakerNote, thumbnails and all edit histories.
+  for preservation of XMP namespaces, MakerNote, thumbnails and edit histories.
   `web` filtering should be checked on sensitive files before publishing.
 - Verification checks structural integrity and decodability, not visual identity
   or colorimetric equality. Gain-map re-encoding recomputes rather than clones
   source map bytes; headroom may differ from the source.
-- Existing SDR/gain-map AVIF ICC profiles may not reconstruct HDR in every
-  viewer; HDR outputs use CICP/explicit signaling.
 
 ## Homepage-5 integration approach
 
@@ -409,6 +445,5 @@ binaries or the photo archive for this package. Recommended integration:
 - HLG support for HEIC/PNG and broader HDR profile coverage.
 - More tone-mapping operators, optional adaptive/display-referred mapping, and
   perceptual/colorimetric regression tests.
-- Stronger structured XMP namespace filtering and explicit metadata manifests.
 - Encode support for additional formats (e.g. WebP), animated/multi-page
   handling, streaming I/O, SIMD acceleration and cross-platform builds.

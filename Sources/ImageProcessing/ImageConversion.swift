@@ -32,14 +32,21 @@ public enum ImageConversion {
     // Core Image/ColorSync matrix conversions of saturated colors can leave
     // tiny negative linear components (well below one code value in practice).
     // Clamp to physical light while keeping HDR values above SDR white.
+    // Undo premultiplication in place while the render buffer is uniquely owned.
     for i in 0..<(width * height) {
       let o = i * 4
+      let alpha = pixels[o + 3]
+      if hasAlpha && alpha > 0 && alpha < 1 {
+        let factor = 1 / alpha
+        pixels[o] *= factor
+        pixels[o + 1] *= factor
+        pixels[o + 2] *= factor
+      }
       if pixels[o] < 0 { pixels[o] = 0 }
       if pixels[o + 1] < 0 { pixels[o + 1] = 0 }
       if pixels[o + 2] < 0 { pixels[o + 2] = 0 }
     }
-    var result = PixelImage(width: width, height: height, rgba: pixels, hasAlpha: hasAlpha)
-    if hasAlpha { result = result.unpremultiply() }
+    let result = PixelImage(width: width, height: height, rgba: pixels, hasAlpha: hasAlpha)
     return result
   }
 
@@ -99,20 +106,102 @@ public enum ImageConversion {
     let count = width * height
     if primaries == .unknown || primaries == .other {
       // Unknown/custom ICC: let Core Image perform the color conversion into the
-      // ICC profile and render an encoded 16-bit RGBA image.
+      // ICC profile, then repack with the requested depth and alpha presence.
       let linear = try makeLinearFloatCGImage(image)
       let ci = CIImage(cgImage: linear)
-      guard
-        let out = ciContext.createCGImage(
-          ci, from: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBA16,
-          colorSpace: space)
-      else { throw Failure("Core Image profile conversion failed") }
-      return out
+      let hasAlpha = image.hasAlpha
+      let renderFormat: CIFormat = bits == 8 ? .RGBA8 : .RGBA16
+      let bytesPerRow = width * 4 * (bits == 8 ? 1 : 2)
+      if bits == 8 {
+        var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
+        bytes.withUnsafeMutableBytes { buffer in
+          ciContext.render(
+            ci, toBitmap: buffer.baseAddress!, rowBytes: bytesPerRow,
+            bounds: CGRect(x: 0, y: 0, width: width, height: height),
+            format: renderFormat, colorSpace: space)
+        }
+        if hasAlpha {
+          let count = width * height
+          for i in 0..<count {
+            let o = i * 4
+            let a = Int(bytes[o + 3])
+            if a > 0 && a < 255 {
+              bytes[o] = UInt8(min(255, Int(bytes[o]) * 255 / a))
+              bytes[o + 1] = UInt8(min(255, Int(bytes[o + 1]) * 255 / a))
+              bytes[o + 2] = UInt8(min(255, Int(bytes[o + 2]) * 255 / a))
+            }
+          }
+        }
+        let channels = hasAlpha ? 4 : 3
+        var packed = [UInt8](repeating: 0, count: count * channels)
+        for i in 0..<count {
+          let s = i * 4, d = i * channels
+          packed[d] = bytes[s]
+          packed[d + 1] = bytes[s + 1]
+          packed[d + 2] = bytes[s + 2]
+          if hasAlpha { packed[d + 3] = bytes[s + 3] }
+        }
+        let data = Data(packed)
+        guard
+          let provider = CGDataProvider(data: data as CFData),
+          let cg = CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: channels * 8,
+            bytesPerRow: width * channels, space: space,
+            bitmapInfo: CGBitmapInfo(
+              rawValue: hasAlpha ? CGImageAlphaInfo.last.rawValue : CGImageAlphaInfo.none.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { throw Failure("Core Image profile conversion failed") }
+        return cg
+      } else {
+        var words = [UInt16](repeating: 0, count: width * height * 4)
+        words.withUnsafeMutableBytes { buffer in
+          ciContext.render(
+            ci, toBitmap: buffer.baseAddress!, rowBytes: bytesPerRow,
+            bounds: CGRect(x: 0, y: 0, width: width, height: height),
+            format: renderFormat, colorSpace: space)
+        }
+        if hasAlpha {
+          let count = width * height
+          for i in 0..<count {
+            let o = i * 4
+            let a = Int(words[o + 3])
+            if a > 0 && a < 65535 {
+              words[o] = UInt16(min(65535, Int(words[o]) * 65535 / a))
+              words[o + 1] = UInt16(min(65535, Int(words[o + 1]) * 65535 / a))
+              words[o + 2] = UInt16(min(65535, Int(words[o + 2]) * 65535 / a))
+            }
+          }
+        }
+        let channels = hasAlpha ? 4 : 3
+        var packed = [UInt16](repeating: 0, count: count * channels)
+        for i in 0..<count {
+          let s = i * 4, d = i * channels
+          packed[d] = words[s]
+          packed[d + 1] = words[s + 1]
+          packed[d + 2] = words[s + 2]
+          if hasAlpha { packed[d + 3] = words[s + 3] }
+        }
+        let data = packed.withUnsafeBytes { Data($0) }
+        let bitmapInfo =
+          hasAlpha
+          ? CGImageAlphaInfo.last.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
+          : CGBitmapInfo.byteOrder16Little.rawValue
+        guard
+          let provider = CGDataProvider(data: data as CFData),
+          let cg = CGImage(
+            width: width, height: height, bitsPerComponent: 16, bitsPerPixel: channels * 16,
+            bytesPerRow: width * channels * 2, space: space,
+            bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { throw Failure("Core Image profile conversion failed") }
+        return cg
+      }
     }
 
     let use8 = bits == 8
     let maxValue: Float = use8 ? 255 : 65535
     let hasAlpha = image.hasAlpha
+    let matrix = ColorMath.conversionMatrix(from: .bt2020, to: primaries)
     if use8 {
       let channels = hasAlpha ? 4 : 3
       var bytes = [UInt8](repeating: 0, count: count * channels)
@@ -121,7 +210,7 @@ public enum ImageConversion {
         let d = i * channels
         let encoded = ColorMath.encodeRGB(
           image.rgba[s], image.rgba[s + 1], image.rgba[s + 2],
-          primaries: primaries, transfer: transfer)
+          primaries: primaries, transfer: transfer, matrix: matrix)
         bytes[d] = UInt8(max(0, min(255, (encoded.0 * maxValue).rounded())))
         bytes[d + 1] = UInt8(max(0, min(255, (encoded.1 * maxValue).rounded())))
         bytes[d + 2] = UInt8(max(0, min(255, (encoded.2 * maxValue).rounded())))
@@ -148,7 +237,7 @@ public enum ImageConversion {
         let d = i * channels
         let encoded = ColorMath.encodeRGB(
           image.rgba[s], image.rgba[s + 1], image.rgba[s + 2],
-          primaries: primaries, transfer: transfer)
+          primaries: primaries, transfer: transfer, matrix: matrix)
         words[d] = UInt16(max(0, min(65535, (encoded.0 * maxValue).rounded())))
         words[d + 1] = UInt16(max(0, min(65535, (encoded.1 * maxValue).rounded())))
         words[d + 2] = UInt16(max(0, min(65535, (encoded.2 * maxValue).rounded())))

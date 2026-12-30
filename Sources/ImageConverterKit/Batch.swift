@@ -79,7 +79,7 @@ public enum ImageConverterBatch {
       try root.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
     else { throw Failure("use separate directory trees") }
     guard jobs >= 1 else { throw Failure("jobs must be at least 1") }
-    guard jobs * max(1, options.threads) <= ProcessInfo.processInfo.activeProcessorCount else {
+    guard options.threads > 0, jobs <= ProcessInfo.processInfo.activeProcessorCount / options.threads else {
       throw Failure("jobs × threads exceeds CPU count")
     }
     var adjusted = options
@@ -91,11 +91,12 @@ public enum ImageConverterBatch {
       throw Failure("\(targetCodec.displayName) encoding is not supported (decode only)")
     }
     var list = [BatchWork]()
+    var outputDirectories = [URL]()
     func scan(_ dir: URL, _ out: URL) throws {
       if (try? fm.destinationOfSymbolicLink(atPath: out.path)) != nil {
         throw Failure("output symlink: \(out.path)")
       }
-      try fm.createDirectory(at: out, withIntermediateDirectories: true)
+      outputDirectories.append(out)
       for file in try fm.contentsOfDirectory(
         at: dir, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
       {
@@ -123,12 +124,38 @@ public enum ImageConverterBatch {
       }
     }
     try scan(root, dest)
+    // Detect deterministic output collisions before touching the filesystem.
+    // This covers same-stem/different-extension inputs (a.jpg + a.png -> a.png)
+    // and case-insensitive collisions on default APFS volumes.
+    let directoryPaths = Set(outputDirectories.map { $0.standardizedFileURL.path.lowercased() })
+    var seen: [String: URL] = [:]
+    for item in list {
+      let key = item.output.standardizedFileURL.path.lowercased()
+      guard !directoryPaths.contains(key) else {
+        throw Failure("output collides with directory: \(item.output.path)")
+      }
+      if let previous = seen[key] {
+        throw Failure(
+          "output collision: \(previous.path) and \(item.input.path) both map to \(item.output.path)"
+        )
+      }
+      seen[key] = item.input
+    }
+    for directory in outputDirectories {
+      try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
     var errors = 0
     var skipped = 0
     var original = 0
     var compressed = 0
     let work = list
-    let workerCount = min(jobs, max(1, list.count))
+    if work.isEmpty {
+      log(
+        "converted=0 skipped=0 errors=0 time=\(start.duration(to: .now)) bytes=0->0 output/input=-"
+      )
+      return
+    }
+    let workerCount = min(jobs, work.count)
     await withTaskGroup(of: (Int, Int).self) { group in
       var nextIndex = 0
       for _ in 0..<workerCount {

@@ -54,26 +54,19 @@ struct AVIFEncoder {
       out.update(from: encoded, count: encoded.count)
       return
     }
+    let matrix = ColorMath.conversionMatrix(from: .bt2020, to: primaries)
+    func clamp16(_ value: Float) -> UInt16 {
+      UInt16(max(0, min(65535, (value * 65535).rounded())))
+    }
     for i in 0..<count {
       let o = i * 4
       let r = image.rgba[o], g = image.rgba[o + 1], b = image.rgba[o + 2]
-      let rgbEncoded: (Float, Float, Float)
-      if transfer == .pq || transfer == .hlg {
-        rgbEncoded = ColorMath.encodeRGB(r, g, b, primaries: primaries, transfer: transfer)
-      } else {
-        let converted = ColorMath.convert((r, g, b), from: .bt2020, to: primaries)
-        let fitted = ColorMath.fitGamut(converted.0, converted.1, converted.2, upper: 1)
-        rgbEncoded = (
-          ColorMath.encodeTransfer(fitted.0, transfer: transfer),
-          ColorMath.encodeTransfer(fitted.1, transfer: transfer),
-          ColorMath.encodeTransfer(fitted.2, transfer: transfer)
-        )
-      }
-      out[o] = UInt16(max(0, min(65535, (rgbEncoded.0 * 65535).rounded())))
-      out[o + 1] = UInt16(max(0, min(65535, (rgbEncoded.1 * 65535).rounded())))
-      out[o + 2] = UInt16(max(0, min(65535, (rgbEncoded.2 * 65535).rounded())))
-      out[o + 3] = image.hasAlpha
-        ? UInt16(max(0, min(65535, (image.rgba[o + 3] * 65535).rounded()))) : 65535
+      let rgbEncoded = ColorMath.encodeRGB(
+        r, g, b, primaries: primaries, transfer: transfer, matrix: matrix)
+      out[o] = clamp16(rgbEncoded.0)
+      out[o + 1] = clamp16(rgbEncoded.1)
+      out[o + 2] = clamp16(rgbEncoded.2)
+      out[o + 3] = image.hasAlpha ? clamp16(image.rgba[o + 3]) : 65535
     }
   }
 
@@ -97,6 +90,13 @@ struct AVIFEncoder {
   }
 
   private static func applyOrientation(_ image: AVIFImagePointer, orientation: Int) {
+    // Replace any transforms libavif inferred from EXIF so the canonical
+    // mapping is written exactly once (never double-applied).
+    let keep = image.pointee.transformFlags
+      & ~UInt32(AVIF_TRANSFORM_IROT.rawValue | AVIF_TRANSFORM_IMIR.rawValue)
+    image.pointee.transformFlags = keep
+    image.pointee.irot.angle = 0
+    image.pointee.imir.axis = 0
     switch orientation {
     case 3:
       image.pointee.transformFlags |= UInt32(AVIF_TRANSFORM_IROT.rawValue)
@@ -111,15 +111,16 @@ struct AVIFEncoder {
       image.pointee.transformFlags |= UInt32(AVIF_TRANSFORM_IMIR.rawValue)
       image.pointee.imir.axis = 1
     case 4:
-      image.pointee.transformFlags |= UInt32(AVIF_TRANSFORM_IROT.rawValue | AVIF_TRANSFORM_IMIR.rawValue)
-      image.pointee.irot.angle = 2
-      image.pointee.imir.axis = 1
+      image.pointee.transformFlags |= UInt32(AVIF_TRANSFORM_IMIR.rawValue)
+      image.pointee.imir.axis = 0
     case 5:
-      image.pointee.transformFlags |= UInt32(AVIF_TRANSFORM_IROT.rawValue | AVIF_TRANSFORM_IMIR.rawValue)
+      image.pointee.transformFlags |= UInt32(
+        AVIF_TRANSFORM_IROT.rawValue | AVIF_TRANSFORM_IMIR.rawValue)
       image.pointee.irot.angle = 1
       image.pointee.imir.axis = 0
     case 7:
-      image.pointee.transformFlags |= UInt32(AVIF_TRANSFORM_IROT.rawValue | AVIF_TRANSFORM_IMIR.rawValue)
+      image.pointee.transformFlags |= UInt32(
+        AVIF_TRANSFORM_IROT.rawValue | AVIF_TRANSFORM_IMIR.rawValue)
       image.pointee.irot.angle = 3
       image.pointee.imir.axis = 0
     default:
@@ -175,13 +176,11 @@ struct AVIFEncoder {
       image.pointee.transferCharacteristics = 13
       image.pointee.matrixCoefficients = 1
     }
-    if representation == .sdr || representation == .gainmap {
-      if let iccProfile, !iccProfile.isEmpty {
-        try iccProfile.withUnsafeBytes { bytes in
-          try AVIFSupport.check(
-            avifImageSetProfileICC(
-              image, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count))
-        }
+    if let iccProfile, !iccProfile.isEmpty {
+      try iccProfile.withUnsafeBytes { bytes in
+        try AVIFSupport.check(
+          avifImageSetProfileICC(
+            image, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count))
       }
     }
     var baseRGB = try makeRGB(
@@ -256,10 +255,13 @@ struct AVIFEncoder {
     }
     applyOrientation(image, orientation: metadata.orientation)
 
+    // Header/container consistency is checked inside AVIFSupport.encode.
+    // Full pixel verification is performed once by ImageVerification.verify so
+    // `--verify full` does not decode the same payload twice.
     let settings = AVIFEncodeSettings(
       speed: Int32(options.speed ?? 5), quality: quality, qualityAlpha: 100,
       qualityGainMap: Int32(options.gainQuality ?? 80),
-      threads: Int32(max(1, options.threads)), fullVerify: options.verify == .full)
+      threads: Int32(max(1, options.threads)), fullVerify: false)
     return try AVIFSupport.encode(image, settings)
   }
 }

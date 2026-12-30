@@ -778,7 +778,9 @@ private func runCLI(_ args: [String], stdin: Data? = nil) throws -> CLIResult {
   #expect(pqObject["colorPrimaries"] as? String == "bt2020")
   #expect(pqObject["bitDepth"] as? Int == 16)
   #expect((pqObject["headroom"] as? Double ?? 0) > 1)
-  #expect(pqObject["cicp"] is NSNull)
+  let pqCICP = try #require(pqObject["cicp"] as? [String: Any])
+  #expect(pqCICP["colorPrimaries"] as? Int == 9)
+  #expect(pqCICP["transferCharacteristics"] as? Int == 16)
   let pqGain = try #require(pqObject["gainMap"] as? [String: Any])
   #expect(pqGain["present"] as? Bool == false)
 

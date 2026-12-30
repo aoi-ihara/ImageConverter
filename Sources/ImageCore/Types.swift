@@ -73,7 +73,8 @@ public enum TransferFunction: String, Codable, Sendable {
 
   public init(cicp: UInt16?) {
     switch cicp {
-    case 1, 6, 13, 14, 15: self = .sRGB
+    case 1, 6, 14, 15: self = .bt709
+    case 13: self = .sRGB
     case 8: self = .linear
     case 16: self = .pq
     case 18: self = .hlg
@@ -83,7 +84,8 @@ public enum TransferFunction: String, Codable, Sendable {
 
   public var cicpCode: UInt16? {
     switch self {
-    case .sRGB, .bt709: return 13
+    case .sRGB: return 13
+    case .bt709: return 1
     case .linear: return 8
     case .pq: return 16
     case .hlg: return 18
@@ -114,7 +116,7 @@ public enum ColorPrimaries: String, Codable, Sendable {
     case 1: self = .srgb
     case 9: self = .bt2020
     case 12: self = .displayP3
-    case nil: self = .unknown
+    case nil, 0, 2: self = .unknown
     default: self = .other
     }
   }
@@ -245,11 +247,12 @@ public struct MetadataInfo: Sendable, Equatable {
   public var hasDateTime: Bool
   public var hasMakerNote: Bool
   public var hasThumbnail: Bool
+  public var hasSerialNumber: Bool
 
   public init(
     orientation: Int = 1, hasEXIF: Bool = false, hasXMP: Bool = false,
     hasGPS: Bool = false, hasCameraInfo: Bool = false, hasDateTime: Bool = false,
-    hasMakerNote: Bool = false, hasThumbnail: Bool = false
+    hasMakerNote: Bool = false, hasThumbnail: Bool = false, hasSerialNumber: Bool = false
   ) {
     self.orientation = orientation
     self.hasEXIF = hasEXIF
@@ -259,6 +262,7 @@ public struct MetadataInfo: Sendable, Equatable {
     self.hasDateTime = hasDateTime
     self.hasMakerNote = hasMakerNote
     self.hasThumbnail = hasThumbnail
+    self.hasSerialNumber = hasSerialNumber
   }
 
   public static let empty = MetadataInfo()
@@ -444,7 +448,10 @@ public struct ConversionOptions: Sendable, Equatable {
       "gs=\(gainScale.map { String($0) } ?? "-")",
       "verify=\(verify.rawValue)",
     ].joined(separator: ",")
-    return "v2/\(fields)\(limitsPart)"
+    // Bump the prefix whenever pixel processing, color conversion, tone
+    // mapping, metadata filtering or verification semantics change so stale
+    // resumed outputs cannot silently pass the receipt check.
+    return "v4/\(fields)\(limitsPart)"
   }
 }
 

@@ -194,8 +194,19 @@ public enum ImageConverterCLI {
       throw Failure(usage)
     }
 
-    if command == "convert", options.format == nil, let outputPath, outputPath != "-" {
-      if let inferred = parseCodec(URL(fileURLWithPath: outputPath).pathExtension) {
+    var explicitFormat: Codec?
+    if command == "convert", let outputPath, outputPath != "-" {
+      let ext = URL(fileURLWithPath: outputPath).pathExtension.lowercased()
+      if let explicit = options.format {
+        // Validate option/format compatibility inside the engine first so the
+        // most specific diagnostic wins; the extension mismatch is enforced
+        // before any bytes are published below.
+        explicitFormat = explicit
+      } else {
+        guard !ext.isEmpty, let inferred = parseCodec(ext) else {
+          throw Failure(
+            "cannot infer output format from extension \(ext.isEmpty ? "(none)" : ".\(ext)"); specify --format or use a supported extension")
+        }
         options.format = inferred
       }
     }
@@ -237,7 +248,16 @@ public enum ImageConverterCLI {
     if outputPath == "-" {
       try writeStdout(result)
     } else {
-      try publish(result, to: URL(fileURLWithPath: outputPath!), receipt: nil)
+      let outputURL = URL(fileURLWithPath: outputPath!)
+      if let explicitFormat {
+        let ext = outputURL.pathExtension.lowercased()
+        guard !ext.isEmpty, allowedExtensions(for: explicitFormat).contains(ext) else {
+          throw Failure(
+            "output extension \(ext.isEmpty ? "(none)" : ".\(ext)") does not match --format \(explicitFormat.rawValue)"
+          )
+        }
+      }
+      try publish(result, to: outputURL, receipt: nil)
     }
   }
 
@@ -251,6 +271,19 @@ public enum ImageConverterCLI {
     case "tiff", "tif": return .tiff
     case "webp": return .webp
     default: return nil
+    }
+  }
+
+  private static func allowedExtensions(for codec: Codec) -> Set<String> {
+    switch codec {
+    case .avif: return ["avif"]
+    case .heic: return ["heic", "heif"]
+    case .png: return ["png"]
+    case .jpeg: return ["jpg", "jpeg"]
+    case .tiff: return ["tif", "tiff"]
+    case .webp: return ["webp"]
+    case .heif: return ["heif"]
+    case .unknown: return []
     }
   }
 

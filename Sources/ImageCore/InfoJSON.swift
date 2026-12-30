@@ -94,6 +94,7 @@ public enum InfoJSON {
       "dateTime": m.hasDateTime,
       "makerNote": m.hasMakerNote,
       "thumbnail": m.hasThumbnail,
+      "serialNumber": m.hasSerialNumber,
     ]
   }
 }

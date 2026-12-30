@@ -109,35 +109,71 @@ public enum ColorMath {
     )
   }
 
+  public static func applyMatrix(_ m: Matrix, to rgb: (Float, Float, Float)) -> (Float, Float, Float)
+  {
+    (
+      m.0.0 * rgb.0 + m.0.1 * rgb.1 + m.0.2 * rgb.2,
+      m.1.0 * rgb.0 + m.1.1 * rgb.1 + m.1.2 * rgb.2,
+      m.2.0 * rgb.0 + m.2.1 * rgb.1 + m.2.2 * rgb.2
+    )
+  }
+
+  /// Transfer-decode only, before converting primaries. Kept public so callers
+  /// can hoist the constant 3x3 matrix out of per-pixel loops.
+  public static func decodeTransferRGB(
+    _ r: Float, _ g: Float, _ b: Float, transfer: TransferFunction
+  ) -> (Float, Float, Float) {
+    switch transfer {
+    case .hlg:
+      return hlgRGBToLinear(r, g, b)
+    case .pq:
+      return (pqToLinear(r), pqToLinear(g), pqToLinear(b))
+    case .linear:
+      return (r, g, b)
+    case .bt709:
+      return (bt709ToLinear(r), bt709ToLinear(g), bt709ToLinear(b))
+    case .sRGB, .unknown:
+      return (srgbToLinear(r), srgbToLinear(g), srgbToLinear(b))
+    }
+  }
+
+  /// Decode encoded RGB (in `primaries`/`transfer`) to linear BT.2020 relative
+  /// to SDR white using a precomputed primaries matrix. HLG uses the RGB OOTF
+  /// and therefore cannot be decoded one channel at a time.
+  public static func decodeRGB(
+    _ r: Float, _ g: Float, _ b: Float, primaries: ColorPrimaries, transfer: TransferFunction,
+    matrix: Matrix
+  ) -> (Float, Float, Float) {
+    let decoded = decodeTransferRGB(r, g, b, transfer: transfer)
+    return primaries == .bt2020 ? decoded : applyMatrix(matrix, to: decoded)
+  }
+
   /// Decode encoded RGB (in `primaries`/`transfer`) to linear BT.2020 relative
   /// to SDR white. HLG uses the RGB OOTF and therefore cannot be decoded one
   /// channel at a time.
   public static func decodeRGB(
     _ r: Float, _ g: Float, _ b: Float, primaries: ColorPrimaries, transfer: TransferFunction
   ) -> (Float, Float, Float) {
-    let decoded: (Float, Float, Float)
-    switch transfer {
-    case .hlg:
-      decoded = hlgRGBToLinear(r, g, b)
-    case .pq:
-      decoded = (pqToLinear(r), pqToLinear(g), pqToLinear(b))
-    case .linear:
-      decoded = (r, g, b)
-    case .sRGB, .bt709, .unknown:
-      decoded = (srgbToLinear(r), srgbToLinear(g), srgbToLinear(b))
-    }
-    return convert(decoded, from: primaries, to: .bt2020)
+    decodeRGB(
+      r, g, b, primaries: primaries, transfer: transfer,
+      matrix: conversionMatrix(from: primaries, to: .bt2020))
   }
 
-  /// Encode linear BT.2020 (relative to SDR white) into target primaries and
-  /// transfer. HLG output is always stored with BT.2020 primaries.
+  /// Encode linear BT.2020 into target primaries/transfer using a precomputed
+  /// BT.2020 -> target matrix. HLG is always BT.2020 and ignores the matrix.
   public static func encodeRGB(
-    _ r: Float, _ g: Float, _ b: Float, primaries: ColorPrimaries, transfer: TransferFunction
+    _ r: Float, _ g: Float, _ b: Float, primaries: ColorPrimaries, transfer: TransferFunction,
+    matrix: Matrix
   ) -> (Float, Float, Float) {
     if transfer == .hlg {
       return linearRGBToHLG(r, g, b)
     }
-    let raw = convert((r, g, b), from: .bt2020, to: primaries)
+    let raw: (Float, Float, Float)
+    if primaries == .bt2020 {
+      raw = (r, g, b)
+    } else {
+      raw = applyMatrix(matrix, to: (r, g, b))
+    }
     let upper: Float = transfer == .pq ? Float(pqPeakNits / sdrReferenceWhiteNits) : 1
     let converted = fitGamut(raw.0, raw.1, raw.2, upper: upper)
     return (
@@ -147,10 +183,26 @@ public enum ColorMath {
     )
   }
 
+  /// Encode linear BT.2020 (relative to SDR white) into target primaries and
+  /// transfer. HLG output is always stored with BT.2020 primaries.
+  public static func encodeRGB(
+    _ r: Float, _ g: Float, _ b: Float, primaries: ColorPrimaries, transfer: TransferFunction
+  ) -> (Float, Float, Float) {
+    if transfer == .hlg { return linearRGBToHLG(r, g, b) }
+    return encodeRGB(
+      r, g, b, primaries: primaries, transfer: transfer,
+      matrix: conversionMatrix(from: .bt2020, to: primaries))
+  }
+
+  private static func bt709ToLinear(_ value: Float) -> Float {
+    value < 0.081 ? value / 4.5 : powf((value + 0.099) / 1.099, 1 / 0.45)
+  }
+
   /// Decode an encoded RGB value to linear BT.2020 relative to SDR white.
   public static func decodeTransfer(_ value: Float, transfer: TransferFunction) -> Float {
     switch transfer {
-    case .sRGB, .bt709, .unknown: return srgbToLinear(value)
+    case .bt709: return bt709ToLinear(value)
+    case .sRGB, .unknown: return srgbToLinear(value)
     case .linear: return value
     case .pq: return pqToLinear(value)
     case .hlg: return hlgToLinear(value)
@@ -159,7 +211,9 @@ public enum ColorMath {
 
   public static func encodeTransfer(_ linear: Float, transfer: TransferFunction) -> Float {
     switch transfer {
-    case .sRGB, .bt709, .unknown: return linearToSRGB(linear)
+    case .bt709:
+      return linear < 0.018 ? linear * 4.5 : 1.099 * powf(linear, 0.45) - 0.099
+    case .sRGB, .unknown: return linearToSRGB(linear)
     case .linear: return linear
     case .pq: return linearToPQ(linear)
     case .hlg: return linearRGBToHLG(linear, linear, linear).0
@@ -228,12 +282,7 @@ public enum ColorMath {
     -> (Float, Float, Float)
   {
     if from == to { return rgb }
-    let m = conversionMatrix(from: from, to: to)
-    return (
-      m.0.0 * rgb.0 + m.0.1 * rgb.1 + m.0.2 * rgb.2,
-      m.1.0 * rgb.0 + m.1.1 * rgb.1 + m.1.2 * rgb.2,
-      m.2.0 * rgb.0 + m.2.1 * rgb.1 + m.2.2 * rgb.2
-    )
+    return applyMatrix(conversionMatrix(from: from, to: to), to: rgb)
   }
 
   public static func luminance(_ r: Float, _ g: Float, _ b: Float) -> Float {

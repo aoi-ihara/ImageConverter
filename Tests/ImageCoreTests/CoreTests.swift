@@ -67,7 +67,7 @@ import Testing
 @Test func receiptKeyIsStableAndIgnoresScheduling() {
   var options = ConversionOptions()
   let base = options.receiptKey
-  #expect(base.hasPrefix("v2/"))
+  #expect(base.hasPrefix("v4/"))
   options.threads = 8
   #expect(options.receiptKey == base)
   options.maxPixels = 42
@@ -101,6 +101,8 @@ import Testing
       kCGImagePropertyExifBodySerialNumber: "SERIAL",
       kCGImagePropertyExifUserComment: "private",
       kCGImagePropertyExifExposureTime: 0.01,
+      "ImageUniqueID" as CFString: "private-unique-id",
+      "PrivateExtension" as CFString: ["nested": ["owner": "sample"]],
     ],
   ]
   let metadata = SourceMetadata(properties: props as NSDictionary)
@@ -124,6 +126,8 @@ import Testing
   #expect(webExif[kCGImagePropertyExifBodySerialNumber] == nil)
   #expect(webExif[kCGImagePropertyExifUserComment] == nil)
   #expect(webExif[kCGImagePropertyExifExposureTime] != nil)
+  #expect(webExif["ImageUniqueID" as CFString] == nil)
+  #expect(webExif["PrivateExtension" as CFString] == nil)
   let webTIFF = web[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
   #expect(webTIFF[kCGImagePropertyTIFFArtist] == nil)
   #expect(webTIFF[kCGImagePropertyTIFFDateTime] == nil)
@@ -152,4 +156,34 @@ import Testing
   #expect(abs(Int(size.width) * 200 - Int(size.height) * 400) <= 400)
   // Upscale requests are ignored.
   #expect(limits.dimensions(20, 10, rotated: false).width == 20)
+}
+
+@Test func heifColorPropertiesBelongToThePrimaryItemOnly() throws {
+  func box(_ type: String, _ contents: Data) -> Data {
+    var length = UInt32(8 + contents.count).bigEndian
+    return withUnsafeBytes(of: &length) { Data($0) } + Data(type.utf8) + contents
+  }
+  let pq = box("colr", Data("nclx".utf8) + Data([0, 9, 0, 16, 0, 9, 128]))
+  let sdr = box("colr", Data("nclx".utf8) + Data([0, 1, 0, 13, 0, 1, 128]))
+  let profile = try #require(ICCProfile.canonicalData(primaries: .srgb, transfer: .sRGB))
+  let pixi = box("pixi", Data([0, 0, 0, 0, 3, 10, 10, 10]))
+  let properties = box("ipco", pq + sdr + box("colr", Data("prof".utf8) + profile) + pixi)
+  func container(_ index: UInt8) -> Data {
+    let primary = box("pitm", Data([0, 0, 0, 0, 0, 7]))
+    let associations = box("ipma", Data([
+      0, 0, 0, 0, 0, 0, 0, 2, 0, 3, 1, 1, 0, 7, 3, index, 0x83, 4,
+    ]))
+    return box("meta", Data(repeating: 0, count: 4) + primary + box("iprp", properties + associations))
+  }
+  let signal = try HEIFColorSignaling(container(2))
+  #expect(signal.cicp?.transferCharacteristics == 13)
+  #expect(signal.icc == profile)
+  #expect(signal.bitDepth == 10)
+  let conflict = try HEIFColorSignaling(container(1))
+  let color = ColorSpaceInfo(iccProfile: conflict.icc)
+  #expect(throws: Failure.self) {
+    _ = try ColorSignaling.reconcile(color, cicp: conflict.cicp, container: "HEIC")
+  }
+  #expect(throws: Failure.self) { _ = try HEIFColorSignaling(container(5)) }
+  #expect(throws: Failure.self) { _ = try HEIFColorSignaling(Data(container(2).dropLast())) }
 }

@@ -35,7 +35,8 @@ public enum LinearResampler {
       let count = width * height
       for i in 0..<count {
         let o = i * 4
-        let a = out.rgba[o + 3]
+        let a = min(1, max(0, out.rgba[o + 3]))
+        out.rgba[o + 3] = a
         if a > 0.00001 && a < 0.99999 {
           let inv = 1 / a
           out.rgba[o] *= inv

@@ -3,13 +3,19 @@ import ImageCore
 
 /// Explicit, deterministic HDR-to-SDR tone mapping operators.
 ///
-/// The default `reference-white` operator keeps the linear gradient below the
-/// knee (0.95 of SDR reference white) bit-for-bit, smoothly rolls off values
-/// above it, never hard-clips, and scales RGB together so chromaticity/hue is
-/// preserved. It is intentionally a fixed, documented curve rather than an
-/// unpredictable display-adaptive transform.
+/// The default `reference-white` operator keeps the linear gradient at or
+/// below the 0.95 knee bit-for-bit, then uses a rational shoulder with a long
+/// tail above the knee. Compared with the previous exponential shoulder (which
+/// reached >0.999 at only 1.5x SDR white), the rational shoulder retains
+/// visibly separated highlight steps over a much wider headroom range while
+/// never exceeding SDR white. It scales RGB together so chromaticity/hue is
+/// preserved; output gamut mapping is performed by the encoder for the chosen
+/// primaries, and alpha is never modified. It is intentionally a fixed,
+/// documented curve rather than an unpredictable display-adaptive transform.
 public enum ToneMapper {
   public static let referenceWhiteKnee: Float = 0.95
+  /// Larger values stretch the shoulder and give more highlight gradation.
+  public static let referenceWhiteShoulderScale: Float = 4
 
   public static func toneMap(
     _ image: PixelImage, method: ToneMappingMethod, sourceHeadroomStops: Double? = nil
@@ -50,10 +56,15 @@ public enum ToneMapper {
   }
 
   public static func rolloffReferenceWhite(_ x: Float) -> Float {
-    if x <= referenceWhiteKnee { return x }
+    guard x.isFinite else { return x > 0 ? 1 : 0 }
     let k = referenceWhiteKnee
+    if x <= k { return max(0, x) }
     let d = 1 - k
-    return k + d * (1 - exp(-(x - k) / d))
+    let t = (x - k) / d
+    // Smooth, monotonic rational shoulder approaching 1.0 asymptotically.
+    // At x=1.5 this is ~0.9867 (old exponential: ~0.99995), so highlights
+    // remain distinguishable instead of collapsing into near-white.
+    return k + d * (t / (t + referenceWhiteShoulderScale))
   }
 
   private static func reinhard(_ x: Float, white: Float) -> Float {

@@ -79,7 +79,13 @@ private func image(_ pixels: [(Float, Float, Float, Float)], width: Int, height:
       let justAbove = ToneMapper.rolloffReferenceWhite(0.951)
       #expect(justAbove > 0.95 && justAbove < 0.951)
       #expect(ToneMapper.rolloffReferenceWhite(1.5) <= 1)
-      #expect(ToneMapper.rolloffReferenceWhite(1.5) > 0.99)
+      // The rational shoulder retains highlight gradation instead of the old
+      // exponential curve that saturated above 0.999 at 1.5x SDR white.
+      #expect(ToneMapper.rolloffReferenceWhite(1.5) > 0.98)
+      #expect(ToneMapper.rolloffReferenceWhite(1.5) < 0.995)
+      #expect(ToneMapper.rolloffReferenceWhite(2) > ToneMapper.rolloffReferenceWhite(1.5))
+      #expect(ToneMapper.rolloffReferenceWhite(4) > ToneMapper.rolloffReferenceWhite(2))
+      #expect(ToneMapper.rolloffReferenceWhite(16) > ToneMapper.rolloffReferenceWhite(4))
     }
   }
   // Tone mapping is deterministic for reproduction.
@@ -115,4 +121,15 @@ private func image(_ pixels: [(Float, Float, Float, Float)], width: Int, height:
   #expect(throws: Failure.self) {
     try LinearResampler.resize(gradient, width: 0, height: 1)
   }
+}
+
+@Test func bt709SignalUsesItsOwnTransferCurve() {
+  for code: UInt16 in [1, 6, 14, 15] {
+    #expect(TransferFunction(cicp: code) == .bt709)
+  }
+  #expect(TransferFunction(cicp: 13) == .sRGB)
+  let gray = ColorMath.decodeTransferRGB(0.5, 0.5, 0.5, transfer: .bt709)
+  #expect(abs(gray.0 - 0.2595894) < 0.0001)
+  #expect(abs(ColorMath.encodeTransfer(gray.0, transfer: .bt709) - 0.5) < 0.0001)
+  #expect(ICCProfile.canonicalData(primaries: .srgb, transfer: .bt709) == nil)
 }

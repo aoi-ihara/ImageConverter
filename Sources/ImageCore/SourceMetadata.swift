@@ -35,7 +35,7 @@ public final class SourceMetadata: @unchecked Sendable {
     let exifAux = properties[kCGImagePropertyExifAuxDictionary] as? [CFString: Any] ?? [:]
     let hasEXIF =
       properties[kCGImagePropertyExifDictionary] != nil || exifRaw != nil || cgMetadata != nil
-    let hasXMP = xmpRaw != nil || cgMetadata != nil
+    let hasXMP = xmpRaw != nil || Self.containsXMP(cgMetadata)
     let hasGPS = !gps.isEmpty
     let cameraKeys: [CFString] = [
       kCGImagePropertyTIFFMake, kCGImagePropertyTIFFModel,
@@ -57,10 +57,45 @@ public final class SourceMetadata: @unchecked Sendable {
     }
     let makerNote = exif[kCGImagePropertyExifMakerNote] != nil
     let thumbnail = properties[kCGImagePropertyThumbnailImages] != nil
+    let serialKeys: [CFString] = [
+      kCGImagePropertyExifBodySerialNumber, kCGImagePropertyExifLensSerialNumber,
+      kCGImagePropertyExifCameraOwnerName, kCGImagePropertyExifAuxSerialNumber,
+    ]
+    let hasSerial =
+      serialKeys.contains { key in
+        (exif[key] as? String)?.isEmpty == false || (exifAux[key] as? String)?.isEmpty == false
+      }
+      || (tiff[kCGImagePropertyTIFFArtist] as? String)?.isEmpty == false
     self.info = MetadataInfo(
       orientation: self.orientation, hasEXIF: hasEXIF, hasXMP: hasXMP, hasGPS: hasGPS,
       hasCameraInfo: hasCamera, hasDateTime: hasDate, hasMakerNote: makerNote,
-      hasThumbnail: thumbnail)
+      hasThumbnail: thumbnail, hasSerialNumber: hasSerial)
+  }
+
+  /// CGImageMetadata may expose synthesized EXIF/TIFF tags even when no XMP
+  /// packet exists in the container. Treat only XMP-specific namespaces as
+  /// evidence of an XMP packet; AVIF callers also pass the raw XMP payload.
+  private static func containsXMP(_ metadata: CGImageMetadata?) -> Bool {
+    guard let metadata else { return false }
+    let tags = CGImageMetadataCopyTags(metadata) as? [CGImageMetadataTag] ?? []
+    let nonXMP: Set<String> = ["exif", "tiff", "aux", "gps", "icc", "iptc"]
+    for tag in tags {
+      let prefix = ((CGImageMetadataTagCopyPrefix(tag) as String?) ?? "").lowercased()
+      if !prefix.isEmpty, !nonXMP.contains(prefix) { return true }
+    }
+    return false
+  }
+
+  /// Returns metadata with a normalized display orientation. Used when the
+  /// container's normative orientation (AVIF irot/imir) or a parsed EXIF tag
+  /// is more authoritative than Image I/O's synthesized property.
+  public func overridingOrientation(_ orientation: Int) -> SourceMetadata {
+    let normalized = (1...8).contains(orientation) ? orientation : 1
+    var copied = properties as? [CFString: Any] ?? [:]
+    copied[kCGImagePropertyOrientation] = normalized
+    return SourceMetadata(
+      properties: copied as NSDictionary, cgMetadata: cgMetadata, orientation: normalized,
+      exifRaw: exifRaw, xmpRaw: xmpRaw, iccData: iccData, colorSpaceName: colorSpaceName)
   }
 
   /// Decodes metadata from an Image I/O source. Image I/O may not expose raw
@@ -87,40 +122,23 @@ public final class SourceMetadata: @unchecked Sendable {
         if let value = properties[key] { result[key] = value }
       }
     case .web:
-      // Remove location, owner/artist, serial numbers, dates, MakerNote and
-      // edit history. Keep orientation and neutral display/camera settings that
-      // are not personally identifying.
-      if var exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] {
-        for key in [
-          "DateTimeOriginal", "DateTimeDigitized", "UserComment", "MakerNote",
-          "CameraOwnerName", "BodySerialNumber", "LensSerialNumber",
-          "LensMake", "LensModel", "BodySerialNumber", "SubsecTime",
-          "SubsecTimeOriginal", "SubsecTimeDigitized", "OffsetTime",
-          "OffsetTimeOriginal", "OffsetTimeDigitized",
-        ] {
-          exif.removeValue(forKey: key as CFString)
-        }
-        exif.filterRemoveKeys([
-          kCGImagePropertyExifDateTimeOriginal, kCGImagePropertyExifDateTimeDigitized,
-          kCGImagePropertyExifUserComment, kCGImagePropertyExifMakerNote,
-          kCGImagePropertyExifCameraOwnerName, kCGImagePropertyExifBodySerialNumber,
-          kCGImagePropertyExifLensSerialNumber, kCGImagePropertyExifLensMake,
-          kCGImagePropertyExifLensModel,
-        ])
-        if !exif.isEmpty { result[kCGImagePropertyExifDictionary] = exif }
+      // Copy known, flat camera settings only. Unknown fields can include
+      // free-form descriptions, identifiers or nested metadata dictionaries.
+      if let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+        let allowed: Set<CFString> = [
+          kCGImagePropertyExifExposureTime, kCGImagePropertyExifFNumber,
+          kCGImagePropertyExifFocalLength, kCGImagePropertyExifExposureBiasValue,
+          kCGImagePropertyExifMeteringMode, kCGImagePropertyExifFlash,
+          kCGImagePropertyExifWhiteBalance, kCGImagePropertyExifExposureProgram,
+        ]
+        let neutral = exif.filter { allowed.contains($0.key) && $0.value is NSNumber }
+        if !neutral.isEmpty { result[kCGImagePropertyExifDictionary] = neutral }
       }
-      // ExifAux mostly contains serial numbers, lens IDs and edit history.
-      if var tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
-        for key in [
-          kCGImagePropertyTIFFArtist, kCGImagePropertyTIFFSoftware,
-          kCGImagePropertyTIFFDateTime, kCGImagePropertyTIFFCopyright,
-          kCGImagePropertyTIFFDocumentName, kCGImagePropertyTIFFHostComputer,
-        ] {
-          tiff.removeValue(forKey: key)
-        }
-        if !tiff.isEmpty { result[kCGImagePropertyTIFFDictionary] = tiff }
+      if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
+        let model = tiff[kCGImagePropertyTIFFModel] as? String
+      {
+        result[kCGImagePropertyTIFFDictionary] = [kCGImagePropertyTIFFModel: model]
       }
-      // GPS and ExifAux are deliberately not copied.
     case .none:
       break
     }
@@ -132,54 +150,15 @@ public final class SourceMetadata: @unchecked Sendable {
     case .preserve:
       return cgMetadata
     case .web:
-      guard let cgMetadata, let copy = CGImageMetadataCreateMutableCopy(cgMetadata) else {
-        return nil
-      }
-      let removePaths = [
-        "exif:GPSLatitude", "exif:GPSLongitude", "exif:GPSAltitude", "exif:GPSDateStamp",
-        "exif:GPSTimeStamp", "exif:DateTimeOriginal", "exif:DateTimeDigitized",
-        "exif:UserComment", "exif:MakerNote", "exif:BodySerialNumber",
-        "exif:LensSerialNumber", "exif:CameraOwnerName", "exif:LensModel",
-        "tiff:Artist", "tiff:Copyright", "tiff:Software", "tiff:DateTime",
-        "tiff:HostComputer", "tiff:DocumentName", "photoshop:Credit",
-        "photoshop:Source", "photoshop:AuthorsPosition", "photoshop:CaptionWriter",
-        "photoshop:DateCreated", "photoshop:Credit", "dc:creator", "dc:rights",
-        "xmp:CreatorTool", "xmp:CreateDate", "xmp:ModifyDate", "xmp:MetadataDate",
-        "xmp:Creator", "xmp:Rights", "xmpRights:Marked", "xmpRights:WebStatement",
-        "xmpMM:History", "xmpMM:DerivedFrom", "xmpMM:DocumentID", "xmpMM:InstanceID",
-        "xmp:Thumbnails", "exif:GPSInfo", "exifEX:LensModel", "exifEX:LensMake",
-        "exifEX:BodySerialNumber", "exifEX:LensSerialNumber", "exifEX:CameraOwnerName",
-        "exifEX:SerialNumber", "tiff:Artist", "tiff:Copyright", "tiff:Software",
-        "tiff:DateTime", "tiff:DocumentName", "tiff:HostComputer",
-      ]
-      for path in removePaths {
-        CGImageMetadataRemoveTagWithPath(copy, nil, path as CFString)
-      }
-      // Remove any remaining GPS/thumbnail children enumerable as top-level tags.
-      if let tags = CGImageMetadataCopyTags(copy) as? [CGImageMetadataTag] {
-        for tag in tags {
-          let name = (CGImageMetadataTagCopyName(tag) as String?) ?? ""
-          let prefix = (CGImageMetadataTagCopyPrefix(tag) as String?) ?? ""
-          let lower = (prefix + ":" + name).lowercased()
-          let blocked = [
-            "gps", "thumbnail", "serial", "history", "creator", "date", "created",
-            "artist", "copyright", "makernote", "comment", "owner", "lens",
-            "software", "derivedfrom", "documentid", "instanceid", "webstatement", "rights",
-          ]
-          if blocked.contains(where: { lower.contains($0) }) {
-            CGImageMetadataRemoveTagWithPath(copy, nil, "\(prefix):\(name)" as CFString)
-          }
-        }
-      }
-      return copy
+      // XMP is an open extension tree: unknown namespaces and nested
+      // structures can carry owner names, locations or edit history that a
+      // finite blocklist cannot reliably catch. Drop the entire XMP packet for
+      // the web policy while retaining allowlisted neutral EXIF/TIFF fields
+      // through `filteredProperties`. Display color (ICC/CICP) and orientation
+      // are handled independently of metadata privacy.
+      return nil
     case .none:
       return nil
     }
-  }
-}
-
-extension Dictionary where Key == CFString, Value == Any {
-  fileprivate mutating func filterRemoveKeys(_ keys: [CFString]) {
-    for key in keys { removeValue(forKey: key) }
   }
 }

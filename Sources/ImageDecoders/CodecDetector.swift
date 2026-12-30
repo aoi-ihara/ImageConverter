@@ -14,6 +14,14 @@ public enum CodecDetector {
     if bytes.count >= 3, bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF {
       return .jpeg
     }
+    // Some camera RAW formats use a TIFF signature and expose only a
+    // preview through Image I/O. Reject them before accepting a TIFF raster.
+    if let source = CGImageSourceCreateWithData(data as CFData, nil),
+      let type = CGImageSourceGetType(source) as String?,
+      UTType(type)?.conforms(to: .rawImage) == true
+    {
+      return .unknown
+    }
     if bytes.count >= 4,
       (bytes[0] == 0x49 && bytes[1] == 0x49 && bytes[2] == 0x2A && bytes[3] == 0x00)
         || (bytes[0] == 0x4D && bytes[1] == 0x4D && bytes[2] == 0x00 && bytes[3] == 0x2A)
