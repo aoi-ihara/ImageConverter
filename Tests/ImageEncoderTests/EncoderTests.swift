@@ -14,7 +14,7 @@ private let sdrDescriptor = ImageDescriptor(
   #expect(avif.supportsISOGainMap && avif.supportsLossless && avif.bitDepths == [8, 10, 12])
   let heic = ImageEncoders.capabilities(for: .heic)
   #expect(heic.canEncode && heic.supportsDirectPQ && !heic.supportsDirectHLG)
-  #expect(!heic.supportsISOGainMap && heic.bitDepths == [8, 10])
+  #expect(heic.supportsISOGainMap && heic.bitDepths == [8, 10])
   let png = ImageEncoders.capabilities(for: .png)
   #expect(png.canEncode && png.supportsDirectPQ && !png.supportsQuality)
   #expect(png.bitDepths == [8, 16])
@@ -31,17 +31,58 @@ private let sdrDescriptor = ImageDescriptor(
   }
 }
 
-@Test func defaultDepthsFollowCodecAndRepresentation() {
+@Test func defaultDepthsFollowInputAndClosestSupported() {
   let options = ConversionOptions()
+  // Legacy fallback without inputDepth remains intact.
   #expect(ImageEncoders.defaultDepth(codec: .avif, representation: .sdr, options: options) == 10)
   #expect(ImageEncoders.defaultDepth(codec: .heic, representation: .sdr, options: options) == 8)
   #expect(ImageEncoders.defaultDepth(codec: .heic, representation: .pq, options: options) == 10)
   #expect(ImageEncoders.defaultDepth(codec: .png, representation: .sdr, options: options) == 8)
   #expect(ImageEncoders.defaultDepth(codec: .png, representation: .pq, options: options) == 16)
   #expect(ImageEncoders.defaultDepth(codec: .jpeg, representation: .sdr, options: options) == 8)
+
+  // Input depth inheritance (exact match -> no adjustment notice).
+  let avif8 = ImageEncoders.resolveDepth(
+    codec: .avif, representation: .sdr, options: options, inputDepth: 8)
+  #expect(avif8.depth == 8 && !avif8.adjusted && avif8.notice == nil)
+  let heic10 = ImageEncoders.resolveDepth(
+    codec: .heic, representation: .sdr, options: options, inputDepth: 10)
+  #expect(heic10.depth == 10 && !heic10.adjusted && heic10.notice == nil)
+  let png16 = ImageEncoders.resolveDepth(
+    codec: .png, representation: .pq, options: options, inputDepth: 16)
+  #expect(png16.depth == 16 && !png16.adjusted && png16.notice == nil)
+
+  // Unsupported input depth -> closest supported depth with notice.
+  let avifFrom16 = ImageEncoders.resolveDepth(
+    codec: .avif, representation: .sdr, options: options, inputDepth: 16)
+  #expect(avifFrom16.depth == 12 && avifFrom16.adjusted && avifFrom16.notice != nil)
+  let heicFrom16 = ImageEncoders.resolveDepth(
+    codec: .heic, representation: .sdr, options: options, inputDepth: 16)
+  #expect(heicFrom16.depth == 10 && heicFrom16.adjusted && heicFrom16.notice != nil)
+  let jpegFrom16 = ImageEncoders.resolveDepth(
+    codec: .jpeg, representation: .sdr, options: options, inputDepth: 16)
+  #expect(jpegFrom16.depth == 8 && jpegFrom16.adjusted && jpegFrom16.notice != nil)
+  let pngSDRFrom10 = ImageEncoders.resolveDepth(
+    codec: .png, representation: .sdr, options: options, inputDepth: 10)
+  #expect(pngSDRFrom10.depth == 8 && pngSDRFrom10.adjusted && pngSDRFrom10.notice != nil)
+  // Tie between 8 and 16 prefers higher precision (16).
+  let pngSDRFrom12 = ImageEncoders.resolveDepth(
+    codec: .png, representation: .sdr, options: options, inputDepth: 12)
+  #expect(pngSDRFrom12.depth == 16 && pngSDRFrom12.adjusted)
+  // Direct PQ/HLG restricts compatible depths.
+  let pngPQFrom10 = ImageEncoders.resolveDepth(
+    codec: .png, representation: .pq, options: options, inputDepth: 10)
+  #expect(pngPQFrom10.depth == 16 && pngPQFrom10.adjusted && pngPQFrom10.notice != nil)
+  let avifPQFrom8 = ImageEncoders.resolveDepth(
+    codec: .avif, representation: .pq, options: options, inputDepth: 8)
+  #expect(avifPQFrom8.depth == 10 && avifPQFrom8.adjusted && avifPQFrom8.notice != nil)
+
+  // Explicit --depth always wins.
   var explicit = options
   explicit.depth = 12
-  #expect(ImageEncoders.defaultDepth(codec: .avif, representation: .sdr, options: explicit) == 12)
+  let forced = ImageEncoders.resolveDepth(
+    codec: .avif, representation: .sdr, options: explicit, inputDepth: 8)
+  #expect(forced.depth == 12 && !forced.adjusted && forced.notice == nil)
 }
 
 @Test func inapplicableOptionsAreRejected() {

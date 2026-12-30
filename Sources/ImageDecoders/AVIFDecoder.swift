@@ -89,6 +89,7 @@ enum AVIFDecoder {
       var angle: Int
       var axis: Int
       var flags: UInt32
+      var yuvFormat: YUVFormat?
       var gain: GainMapInfo
       var hasGainMap: Bool
     }
@@ -97,6 +98,14 @@ enum AVIFDecoder {
       guard i.width > 0, i.height > 0,
         Int(i.width) <= maxPixels / max(1, Int(i.height))
       else { throw Failure("input exceeds decode budget") }
+      let yuv: YUVFormat?
+      switch i.yuvFormat {
+      case AVIF_PIXEL_FORMAT_YUV420: yuv = .yuv420
+      case AVIF_PIXEL_FORMAT_YUV422: yuv = .yuv422
+      case AVIF_PIXEL_FORMAT_YUV444: yuv = .yuv444
+      case AVIF_PIXEL_FORMAT_YUV400: yuv = .yuv400
+      default: yuv = nil
+      }
       var gain = GainMapInfo()
       var hasGainMap = false
       if let gm = i.gainMap {
@@ -122,7 +131,7 @@ enum AVIFDecoder {
         cp: i.colorPrimaries, tc: i.transferCharacteristics, mc: i.matrixCoefficients,
         exif: AVIFSupport.payload(i.exif), xmp: AVIFSupport.payload(i.xmp),
         icc: AVIFSupport.payload(i.icc), angle: Int(i.irot.angle), axis: Int(i.imir.axis),
-        flags: UInt32(i.transformFlags), gain: gain, hasGainMap: hasGainMap)
+        flags: UInt32(i.transformFlags), yuvFormat: yuv, gain: gain, hasGainMap: hasGainMap)
     }
     let initialMeta = metadata(data, exif: raw.exif, xmp: raw.xmp, icc: raw.icc, colorName: nil)
     let rawExifOrientation = EXIFOrientation.parse(raw.exif)
@@ -195,7 +204,7 @@ enum AVIFDecoder {
       bitDepth: raw.depth, alpha: raw.alpha, color: color,
       dynamicRange: isHDR ? .hdr : .sdr, hdrRepresentation: representation,
       headroom: headroom, headroomStops: stops, gainMap: gainInfo, metadata: meta.info,
-      frameCount: 1, fileSize: data.count)
+      frameCount: 1, fileSize: data.count, yuvFormat: raw.yuvFormat)
   }
 
   private static func basePixels(

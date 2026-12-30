@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageCore
 import ImageIO
@@ -7,7 +8,7 @@ import UniformTypeIdentifiers
 
 enum ImageIOEncoder {
   static func encode(
-    codec: Codec, image: PixelImage, representation: EncodingRepresentation,
+    codec: Codec, image: PixelImage, alternateHDR: PixelImage? = nil, representation: EncodingRepresentation,
     primaries: ColorPrimaries, depth: Int, metadata: SourceMetadata,
     options: ConversionOptions, iccProfile: Data?
   ) throws -> Data {
@@ -41,11 +42,30 @@ enum ImageIOEncoder {
     let height = pixels.height
     var props = MetadataEncoder.imageIOProperties(
       metadata: metadata, policy: options.metadata, width: width, height: height)
-    if let quality = options.quality {
+    if EncoderCapabilities.capability(for: codec).supportsQuality {
+      let quality = options.quality ?? Double(ConversionOptions.defaultQuality)
       props[kCGImageDestinationLossyCompressionQuality] = quality / 100.0
     }
     if representation == .pq {
       props[kCGImageDestinationEncodeRequest] = kCGImageDestinationEncodeToISOHDR
+    }
+    if representation == .gainmap {
+      guard codec == .heic, let alternateHDR,
+        alternateHDR.width == width, alternateHDR.height == height
+      else { throw Failure("HEIC gain map requires matching SDR and HDR images") }
+      let hdr = try ImageConversion.makeCGImage(
+        from: alternateHDR, primaries: .bt2020, transfer: .pq, bitDepth: 16)
+      guard let space = cgImage.colorSpace else { throw Failure("missing HEIC base color space") }
+      let properties = props as NSDictionary as? [String: Any] ?? [:]
+      let base = CIImage(cgImage: cgImage).settingProperties(properties)
+      let hdrImage = CIImage(cgImage: hdr)
+      let quality = options.quality ?? Double(ConversionOptions.defaultQuality)
+      guard let output = ImageConversion.ciContext.heifRepresentation(
+        of: base, format: .RGBA8, colorSpace: space,
+        options: [.hdrImage: hdrImage,
+          CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality / 100])
+      else { throw Failure("HEIC gain map encoding failed") }
+      return output
     }
     let buffer = NSMutableData()
     guard

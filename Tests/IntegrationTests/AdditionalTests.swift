@@ -230,7 +230,7 @@ private func pqLinearGradientFixture(maxLinear: Float, width: Int = 64, height: 
     let descriptor = try ImageDecoders.probe(output, maxPixels: options.maxPixels)
     #expect(descriptor.codec == codec || (codec == .heic && descriptor.codec == .heif))
     #expect(descriptor.width == 64 && descriptor.height == 32)
-    #expect(descriptor.bitDepth == (codec == .avif ? 10 : 8))
+    #expect(descriptor.bitDepth == 8)
     #expect(descriptor.alpha == false)
     #expect(!descriptor.isHDR)
     #expect(descriptor.metadata.orientation == 1)
@@ -284,8 +284,25 @@ private func pqLinearGradientFixture(maxLinear: Float, width: Int = 64, height: 
     #expect(descriptor.headroomStops ?? 0 > 1)
   }
 
-  // PNG -> AVIF default HDR output is a gain map, and --hdr-mode pq produces a
-  // direct PQ AVIF whose headroom survives an Image I/O decode.
+  // Auto keeps PQ at the requested depth, including at low quality.
+  var automatic = ConversionOptions()
+  automatic.depth = 10
+  automatic.quality = 25
+  automatic.verify = .full
+  let direct = try ImageConverterEngine.convert(pqPNG, options: automatic)
+  let decoded = try ImageDecoders.decode(direct)
+  #expect(decoded.descriptor.hdrRepresentation == .pq)
+  #expect(decoded.descriptor.color.transfer == .pq && decoded.descriptor.bitDepth == 10)
+  #expect(!decoded.descriptor.gainMap.present && decoded.base.peakChannel > 1.5)
+
+  automatic.gainScale = 2
+  let mapped = try ImageConverterEngine.convert(pqPNG, options: automatic)
+  #expect(try ImageDecoders.probe(mapped).gainMap.present)
+
+  // A 16-bit PQ PNG falls back to 12-bit (closest supported by
+  // AVIF). Verify its decoded HDR peak via libavif, and check Image I/O's
+  // calculatedContentHeadroom at 10-bit (macOS Image I/O mis-scales 12-bit PQ
+  // AVIF into 16-bit CGImage; see ConversionTests.resizedHDR).
   var pqOptions = ConversionOptions()
   pqOptions.hdrMode = .pq
   pqOptions.verify = .full
@@ -296,8 +313,14 @@ private func pqLinearGradientFixture(maxLinear: Float, width: Int = 64, height: 
   #expect(source.hdrRepresentation == .pq)
   #expect(source.color.primaries == .bt2020 && source.color.transfer == .pq)
   #expect(!source.gainMap.present)
-  #expect(source.bitDepth == 10)
-  let pqSource = try #require(CGImageSourceCreateWithData(pqAVIF as CFData, nil))
+  #expect(source.bitDepth == 12)
+  #expect(try ImageDecoders.decode(pqAVIF).base.peakChannel > 1.5)
+
+  var pq10Options = pqOptions
+  pq10Options.depth = 10
+  let pqAVIF10 = try ImageConverterEngine.convert(pqPNG, options: pq10Options)
+  #expect(try ImageDecoders.probe(pqAVIF10).bitDepth == 10)
+  let pqSource = try #require(CGImageSourceCreateWithData(pqAVIF10 as CFData, nil))
   let pqImage = try #require(CGImageSourceCreateImageAtIndex(pqSource, 0, nil))
   #expect(pqImage.calculatedContentHeadroom > 1.5)
 
@@ -334,8 +357,13 @@ private func pqLinearGradientFixture(maxLinear: Float, width: Int = 64, height: 
     var gain = hlgOptions
     gain.format = codec
     gain.hdrMode = .gainmap
-    #expect(throws: Failure.self) {
-      _ = try ImageConverterEngine.convert(hlgPNG, options: gain)
+    if codec == .heic {
+      let mappedHEIC = try ImageConverterEngine.convert(hlgPNG, options: gain)
+      #expect(try ImageDecoders.probe(mappedHEIC).hdrRepresentation == .isoGainMap)
+    } else {
+      #expect(throws: Failure.self) {
+        _ = try ImageConverterEngine.convert(hlgPNG, options: gain)
+      }
     }
   }
 
@@ -372,6 +400,14 @@ private func pqLinearGradientFixture(maxLinear: Float, width: Int = 64, height: 
     #expect(descriptor.codec == .avif && descriptor.gainMap.present)
     #expect(descriptor.hdrRepresentation == .isoGainMap)
     #expect(descriptor.headroomStops ?? 0 > 0)
+
+    options.hdrMode = .pq
+    let direct = try ImageConverterEngine.convert(input, options: options)
+    let hdr = try ImageDecoders.decode(direct)
+    #expect(hdr.descriptor.codec == .avif && hdr.descriptor.bitDepth == 10)
+    #expect(hdr.descriptor.hdrRepresentation == .pq && !hdr.descriptor.gainMap.present)
+    let reference = try #require(ImageDecoders.decode(input).alternateHDR)
+    #expect(abs(hdr.base.peakChannel / reference.peakChannel - 1) < 0.1)
 
     // HDR -> SDR reuses the SDR base rendition already present in the gain map
     // instead of applying a tone curve. The result is a plain SDR AVIF.
@@ -847,10 +883,13 @@ private func runCLI(_ args: [String], stdin: Data? = nil) throws -> CLIResult {
   ])
   #expect(tooMany.status == 1)
 
-  // Extension is inferred from -o when --format is omitted.
+  // Extension is inferred from -o when --format is omitted; same-format without
+  // conversion options copies bytes directly.
   let inferred = dir.appendingPathComponent("inferred.png")
   let ok = try runCLI(["convert", input.path, "-o", inferred.path, "--verify", "full"])
-  #expect(ok.status == 0 && ok.stderr.isEmpty && ok.stdout.isEmpty)
+  #expect(ok.status == 0 && ok.stdout.isEmpty)
+  #expect(String(decoding: ok.stderr, as: UTF8.self).contains("copied (no options)"))
+  #expect(try Data(contentsOf: inferred) == sdr)
   #expect(try ImageDecoders.probe(try Data(contentsOf: inferred)).codec == .png)
 
   // SDR gain map options are accepted for HDR gain map output.
@@ -862,7 +901,8 @@ private func runCLI(_ args: [String], stdin: Data? = nil) throws -> CLIResult {
     "--hdr-mode", "gainmap", "--gain-quality", "70", "--gain-scale", "2",
     "--verify", "full",
   ])
-  #expect(gain.status == 0 && gain.stdout.isEmpty && gain.stderr.isEmpty)
+  #expect(gain.status == 0 && gain.stdout.isEmpty)
+  #expect(String(decoding: gain.stderr, as: UTF8.self).contains("converted"))
   let descriptor = try ImageDecoders.probe(try Data(contentsOf: gainOutput))
   #expect(descriptor.codec == .avif && descriptor.gainMap.present)
 
@@ -874,8 +914,263 @@ private func runCLI(_ args: [String], stdin: Data? = nil) throws -> CLIResult {
     "--dynamic-range", "sdr", "--tone-mapping", "hable", "--color-space", "srgb",
     "--quality", "80", "--metadata", "none", "--verify", "full",
   ])
-  #expect(tone.status == 0 && tone.stderr.isEmpty && tone.stdout.isEmpty)
+  #expect(tone.status == 0 && tone.stdout.isEmpty)
+  #expect(String(decoding: tone.stderr, as: UTF8.self).contains("converted"))
   let toneDescriptor = try ImageDecoders.probe(try Data(contentsOf: sdrJPEG))
   #expect(toneDescriptor.codec == .jpeg && !toneDescriptor.isHDR)
   #expect(toneDescriptor.color.primaries == .srgb)
+}
+
+@Test func passthroughCopiesSameFormatByteForByte() throws {
+  let png = try opaqueFixture(CGColorSpace.sRGB)
+  #expect(ImageConverterEngine.shouldPassthrough(
+    inputCodec: .png, targetCodec: .png, options: ConversionOptions()))
+  #expect(!ImageConverterEngine.shouldPassthrough(
+    inputCodec: .png, targetCodec: .avif, options: ConversionOptions()))
+  var withMeta = ConversionOptions()
+  withMeta.metadata = .none
+  #expect(!ImageConverterEngine.shouldPassthrough(
+    inputCodec: .png, targetCodec: .png, options: withMeta))
+  #expect(!ImageConverterEngine.shouldPassthrough(
+    inputCodec: .unknown, targetCodec: .unknown, options: ConversionOptions()))
+
+  let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: dir) }
+  try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  let src = dir.appendingPathComponent("input.png")
+  let copied = dir.appendingPathComponent("copied.png")
+  let reencoded = dir.appendingPathComponent("reencoded.png")
+  try png.write(to: src)
+
+  let copyRun = try runCLI(["convert", src.path, "-o", copied.path])
+  #expect(copyRun.status == 0 && copyRun.stdout.isEmpty)
+  #expect(String(decoding: copyRun.stderr, as: UTF8.self).contains("copied (no options)"))
+  #expect(try Data(contentsOf: copied) == png)
+
+  let metaRun = try runCLI(["convert", src.path, "-o", reencoded.path, "--metadata", "none"])
+  #expect(metaRun.status == 0 && metaRun.stdout.isEmpty)
+  #expect(String(decoding: metaRun.stderr, as: UTF8.self).contains("converted"))
+  #expect(try ImageDecoders.probe(try Data(contentsOf: reencoded)).codec == .png)
+}
+
+@Test func defaultQualityIs75AcrossLossyFormats() throws {
+  let png = try opaqueFixture(CGColorSpace.sRGB)
+  for codec in [Codec.avif, .heic, .jpeg] {
+    var defaultOptions = ConversionOptions()
+    defaultOptions.format = codec
+    let res = try ImageConverterEngine.convertWithResult(png, options: defaultOptions)
+    #expect(res.action == .converted)
+    #expect(res.usedDefaultQuality)
+    #expect(res.qualityUsed == 75)
+
+    var explicit75 = defaultOptions
+    explicit75.quality = 75
+    let res75 = try ImageConverterEngine.convertWithResult(png, options: explicit75)
+    #expect(!res75.usedDefaultQuality)
+    #expect(res75.qualityUsed == 75)
+    if codec == .jpeg {
+      #expect(res.data == res75.data)
+    }
+  }
+  var pngOptions = ConversionOptions()
+  pngOptions.format = .png
+  pngOptions.metadata = .none
+  let pngRes = try ImageConverterEngine.convertWithResult(png, options: pngOptions)
+  #expect(!pngRes.usedDefaultQuality && pngRes.qualityUsed == nil)
+}
+
+@Test func shortYUVDoesNotEnableOverwrite() throws {
+  for (command, input, output) in [("convert", "input.png", "out.avif"), ("batch", "in", "out")] {
+    for format in [YUVFormat.yuv420, .yuv422, .yuv444] {
+      let args = [command, input, "-o", output, "-y", format.rawValue]
+      let parsed = try #require(try ImageConverterCLI.parse(args))
+      #expect(parsed.options.yuv == format)
+      #expect(!parsed.options.overwrite)
+    }
+  }
+  let both = try #require(try ImageConverterCLI.parse(["convert", "-y", "444", "in.png", "-o", "out.avif", "-y"]))
+  #expect(both.options.yuv == .yuv444 && both.options.overwrite)
+  #expect(throws: Failure.self) {
+    _ = try ImageConverterCLI.parse(["convert", "in.png", "-o", "out.avif", "-y", "400"])
+  }
+}
+
+@Test func shortOptionsParseAndRejectV() throws {
+  let parsed = try #require(try ImageConverterCLI.parse([
+    "convert", "in.png", "-o", "out.avif",
+    "-f", "avif", "-q", "82", "-s", "4", "-d", "10", "-t", "1", "-y", "--quiet",
+  ]))
+  #expect(parsed.command == "convert")
+  #expect(parsed.options.format == .avif)
+  #expect(parsed.options.quality == 82)
+  #expect(parsed.options.speed == 4)
+  #expect(parsed.options.depth == 10)
+  #expect(parsed.options.threads == 1)
+  #expect(parsed.options.overwrite)
+  #expect(parsed.quiet)
+
+  let batchParsed = try #require(try ImageConverterCLI.parse([
+    "batch", "in", "-o", "out", "-j", "1", "-t", "1", "-y", "--verbose",
+  ]))
+  #expect(batchParsed.command == "batch")
+  #expect(batchParsed.jobs == 1)
+  #expect(batchParsed.options.threads == 1)
+  #expect(batchParsed.options.overwrite)
+  #expect(batchParsed.verbose)
+
+  #expect(throws: Failure.self) {
+    _ = try ImageConverterCLI.parse(["convert", "in.png", "-o", "out.avif", "-j", "1"])
+  }
+  #expect(throws: Failure.self) {
+    _ = try ImageConverterCLI.parse(["convert", "in.png", "-o", "out.avif", "-v"])
+  }
+  #expect(throws: Failure.self) {
+    _ = try ImageConverterCLI.parse(["info", "in.png", "--quiet"])
+  }
+
+  let help = try runCLI(["--help"])
+  let helpText = String(decoding: help.stdout, as: UTF8.self)
+  #expect(help.status == 0)
+  #expect(helpText.contains("-q/--quality"))
+  #expect(helpText.contains("-s/--speed"))
+  #expect(helpText.contains("-d/--depth"))
+  #expect(helpText.contains("-f/--format"))
+  #expect(helpText.contains("-j/--jobs"))
+  #expect(helpText.contains("-t/--threads"))
+  #expect(helpText.contains("-y/--yuv"))
+  #expect(helpText.contains("--overwrite (-y without a value)"))
+  #expect(helpText.contains("--quiet"))
+  #expect(helpText.contains("original image characteristics are preserved"))
+}
+
+@Test func overwriteAndSamePathProtection() async throws {
+  let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let sub = dir.appendingPathComponent("sub")
+  try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+  let png = try opaqueFixture(CGColorSpace.sRGB)
+  let input = dir.appendingPathComponent("photo.png")
+  try png.write(to: input)
+  let symlink = dir.appendingPathComponent("link.png")
+  try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: input)
+  let relative = sub.appendingPathComponent("../photo.png")
+
+  #expect(ImageConverterCLI.isSamePath(input, input))
+  #expect(ImageConverterCLI.isSamePath(input, symlink))
+  #expect(ImageConverterCLI.isSamePath(input, relative))
+
+  // Same path must fail before starting, even with -y.
+  for target in [input.path, symlink.path, relative.path] {
+    let sameRun = try runCLI(["convert", input.path, "-o", target, "-y"])
+    #expect(sameRun.status == 1)
+    #expect(!sameRun.stderr.isEmpty)
+    #expect(try Data(contentsOf: input) == png)
+  }
+
+  // Existing output fails by default, succeeds with -y/--overwrite.
+  let out = dir.appendingPathComponent("out.png")
+  try Data("old".utf8).write(to: out)
+  let blocked = try runCLI(["convert", input.path, "-o", out.path])
+  #expect(blocked.status == 1)
+  #expect(String(decoding: blocked.stderr, as: UTF8.self).contains("--overwrite"))
+  #expect(try Data(contentsOf: out) == Data("old".utf8))
+
+  let replaced = try runCLI(["convert", input.path, "-o", out.path, "-y"])
+  #expect(replaced.status == 0)
+  #expect(try Data(contentsOf: out) == png)
+
+  // Atomic publish helper respects overwrite flag.
+  try Data("first".utf8).write(to: out)
+  #expect(throws: (any Error).self) {
+    try publish(Data("second".utf8), to: out, receipt: nil, overwrite: false)
+  }
+  #expect(try Data(contentsOf: out) == Data("first".utf8))
+  try publish(Data("second".utf8), to: out, receipt: nil, overwrite: true)
+  #expect(try Data(contentsOf: out) == Data("second".utf8))
+
+  // Batch overwrite replaces differing output.
+  let batchIn = dir.appendingPathComponent("bin")
+  let batchOut = dir.appendingPathComponent("bout")
+  try FileManager.default.createDirectory(at: batchIn, withIntermediateDirectories: true)
+  try FileManager.default.createDirectory(at: batchOut, withIntermediateDirectories: true)
+  try png.write(to: batchIn.appendingPathComponent("a.png"))
+  let batchTarget = batchOut.appendingPathComponent("a.png.avif")
+  try Data("stale".utf8).write(to: batchTarget)
+  var opts = ConversionOptions()
+  opts.overwrite = false
+  await #expect(throws: Failure.self) {
+    try await ImageConverterBatch.run(input: batchIn, output: batchOut, options: opts, jobs: 1)
+  }
+  opts.overwrite = true
+  try await ImageConverterBatch.run(input: batchIn, output: batchOut, options: opts, jobs: 1)
+  #expect(try ImageDecoders.probe(try Data(contentsOf: batchTarget)).codec == .avif)
+}
+
+@Test func statusOutputQuietVerboseAndDepthInheritance() throws {
+  let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: dir) }
+  try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  let sdr8 = try opaqueFixture(CGColorSpace.sRGB)
+  let pq16 = try directHDRFixture(CGColorSpace.itur_2100_PQ as CFString)
+  let sdrURL = dir.appendingPathComponent("sdr8.png")
+  let pqURL = dir.appendingPathComponent("pq16.png")
+  try sdr8.write(to: sdrURL)
+  try pq16.write(to: pqURL)
+
+  // 8-bit PNG -> AVIF inherits 8-bit and reports default quality 75 in --verbose.
+  let avif8URL = dir.appendingPathComponent("out8.avif")
+  let verboseRun = try runCLI(["convert", sdrURL.path, "-o", avif8URL.path, "--verbose"])
+  #expect(verboseRun.status == 0)
+  let verboseErr = String(decoding: verboseRun.stderr, as: UTF8.self)
+  #expect(verboseErr.contains("converted"))
+  #expect(verboseErr.contains("default quality 75"))
+  #expect(try ImageDecoders.probe(try Data(contentsOf: avif8URL)).bitDepth == 8)
+
+  // --quiet suppresses all non-error output.
+  let quietURL = dir.appendingPathComponent("quiet.avif")
+  let quietRun = try runCLI(["convert", sdrURL.path, "-o", quietURL.path, "--quiet"])
+  #expect(quietRun.status == 0 && quietRun.stdout.isEmpty && quietRun.stderr.isEmpty)
+
+  // 16-bit PQ PNG -> AVIF falls back to closest supported 12-bit and prints notice.
+  let avif12URL = dir.appendingPathComponent("out12.avif")
+  let fallbackRun = try runCLI(["convert", pqURL.path, "-o", avif12URL.path])
+  #expect(fallbackRun.status == 0)
+  let fallbackErr = String(decoding: fallbackRun.stderr, as: UTF8.self)
+  #expect(fallbackErr.contains("16-bit"))
+  #expect(fallbackErr.contains("12-bit"))
+  #expect(try ImageDecoders.probe(try Data(contentsOf: avif12URL)).bitDepth == 12)
+
+  // Explicit -d 10 overrides fallback.
+  let avif10URL = dir.appendingPathComponent("out10.avif")
+  let explicitRun = try runCLI(["convert", pqURL.path, "-o", avif10URL.path, "-d", "10"])
+  #expect(explicitRun.status == 0)
+  #expect(try ImageDecoders.probe(try Data(contentsOf: avif10URL)).bitDepth == 10)
+
+  // Re-encoding a 12-bit YUV444 AVIF with only -s 8 preserves depth and YUV format.
+  let yuv444URL = dir.appendingPathComponent("yuv444_12.avif")
+  var make444 = ConversionOptions()
+  make444.format = .avif
+  make444.depth = 12
+  make444.yuv = .yuv444
+  try ImageConverterEngine.convert(sdr8, options: make444).write(to: yuv444URL)
+  let reenc444URL = dir.appendingPathComponent("reenc444.avif")
+  let reenc444 = try runCLI(["convert", yuv444URL.path, "-o", reenc444URL.path, "-s", "8"])
+  #expect(reenc444.status == 0)
+  let reenc444Desc = try ImageDecoders.probe(try Data(contentsOf: reenc444URL))
+  #expect(reenc444Desc.bitDepth == 12)
+  #expect(reenc444Desc.yuvFormat == .yuv444)
+
+  // Batch prints per-file progress unless --quiet is specified.
+  let bIn = dir.appendingPathComponent("batchIn")
+  let bOut1 = dir.appendingPathComponent("batchOut1")
+  let bOut2 = dir.appendingPathComponent("batchOut2")
+  try FileManager.default.createDirectory(at: bIn, withIntermediateDirectories: true)
+  try sdr8.write(to: bIn.appendingPathComponent("foo.png"))
+  let batchRun = try runCLI(["batch", bIn.path, "-o", bOut1.path, "-j", "1"])
+  #expect(batchRun.status == 0)
+  let batchErr = String(decoding: batchRun.stderr, as: UTF8.self)
+  #expect(batchErr.contains("1/1 converting foo.png → foo.png.avif"))
+
+  let batchQuiet = try runCLI(["batch", bIn.path, "-o", bOut2.path, "-j", "1", "--quiet"])
+  #expect(batchQuiet.status == 0 && batchQuiet.stderr.isEmpty)
 }

@@ -32,8 +32,8 @@ struct AVIFEncoder {
     switch yuv {
     case .yuv400: return AVIF_PIXEL_FORMAT_YUV400
     case .yuv422: return AVIF_PIXEL_FORMAT_YUV422
-    case .yuv444: return AVIF_PIXEL_FORMAT_YUV444
-    case .yuv420, .none: return AVIF_PIXEL_FORMAT_YUV420
+    case .yuv444, .none: return AVIF_PIXEL_FORMAT_YUV444
+    case .yuv420: return AVIF_PIXEL_FORMAT_YUV420
     }
   }
 
@@ -131,20 +131,14 @@ struct AVIFEncoder {
   static func encode(
     base: PixelImage, alternateHDR: PixelImage?, representation: EncodingRepresentation,
     primaries: ColorPrimaries, depth: Int, metadata: SourceMetadata, options: ConversionOptions,
-    iccProfile: Data?, headroomStops: Double?
+    iccProfile: Data?, headroomStops: Double?, sourceYUV _: YUVFormat? = nil
   ) throws -> Data {
     let lossless = options.lossless == true
-    let quality = Int32(lossless ? 100 : (options.quality ?? 64))
-    let yuv: YUVFormat
-    if lossless {
-      if let requested = options.yuv, requested != .yuv444 {
-        throw Failure("--lossless requires --yuv 444 for AVIF")
-      }
-      yuv = .yuv444
-    } else {
-      yuv = options.yuv ?? .yuv420
+    let quality = Int32(lossless ? 100 : (options.quality ?? Double(ConversionOptions.defaultQuality)))
+    if lossless, let requested = options.yuv, requested != .yuv444 {
+      throw Failure("--lossless requires --yuv 444 for AVIF")
     }
-    let format = pixelFormat(yuv)
+    let format = pixelFormat(options.yuv)
     let width = UInt32(base.width), height = UInt32(base.height)
     guard let image = avifImageCreate(width, height, UInt32(depth), format) else {
       throw Failure("AVIF image allocation")

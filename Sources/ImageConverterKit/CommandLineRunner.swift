@@ -4,19 +4,48 @@ import ImageDecoders
 import ImageEncoders
 import ImageVerification
 
+public struct ParsedCLIArguments: Sendable, Equatable {
+  public var command: String
+  public var options: ConversionOptions
+  public var inputPath: String
+  public var outputPath: String?
+  public var json: Bool
+  public var jobs: Int
+  public var quiet: Bool
+  public var verbose: Bool
+  public var explicitFormat: Codec?
+
+  public init(
+    command: String, options: ConversionOptions, inputPath: String, outputPath: String?,
+    json: Bool, jobs: Int, quiet: Bool, verbose: Bool, explicitFormat: Codec?
+  ) {
+    self.command = command
+    self.options = options
+    self.inputPath = inputPath
+    self.outputPath = outputPath
+    self.json = json
+    self.jobs = jobs
+    self.quiet = quiet
+    self.verbose = verbose
+    self.explicitFormat = explicitFormat
+  }
+}
+
 public enum ImageConverterCLI {
   public static let usage = """
     imageconverter convert INPUT -o OUTPUT | batch DIR -o DIR | info INPUT [--json] | verify INPUT
+    With no options specified, original image characteristics are preserved as closely as possible.
     Commands: convert, batch, info, verify. Use - for stdin/stdout with convert (and stdin for info/verify).
-    Output format: --format avif|heic|png|jpeg (default: infer from OUTPUT for convert, avif for batch).
+    Output format: -f/--format avif|heic|png|jpeg (default: infer from OUTPUT for convert, avif for batch).
     Tone/color: --dynamic-range preserve|hdr|sdr --hdr-mode auto|pq|hlg|gainmap
       --color-space preserve|srgb|display-p3|bt2020 --tone-mapping reference-white|reinhard|hable
     Privacy: --metadata preserve|web|none (default preserve)
-    AVIF/codec: --quality 0..100 --speed 0..10 --depth 8|10|12|16 --yuv 420|422|444
-      --lossless [true|false] --gain-quality 0..100 --gain-depth 8|10|12
+    Codec: -q/--quality 0..100 (default 75) -s/--speed 0..10 -d/--depth 8|10|12|16 (default: match input)
+      -y/--yuv 420|422|444 (default 444) --lossless [true|false] --gain-quality 0..100 --gain-depth 8|10|12
       --gain-yuv 400|420|422|444 --gain-scale 1..64 (gain-* require AVIF gain map output)
     Output verification: --verify header|full (default header)
-    Execution: --threads N (convert/batch) --jobs N (batch only)
+    Output & logging: -o OUTPUT --overwrite (-y without a value) --quiet --verbose
+    Execution: -t/--threads N (convert/batch) -j/--jobs N (batch only)
     Resolution limits (downscale only, aspect preserved, display orientation):
       --max-width PX --max-height PX --max-long-edge PX --max-megapixels MP
       (MP accepts decimals with minimum 0.000001; 1 MP = 1,000,000 pixels)
@@ -24,11 +53,37 @@ public enum ImageConverterCLI {
       PNG (8/16-bit, PQ), JPEG (8-bit SDR). TIFF and WebP are decode-only.
     """
 
-  public static func run(_ args: [String]) async throws {
+  private static let shortOptionAliases: [String: String] = [
+    "-q": "--quality",
+    "-s": "--speed",
+    "-d": "--depth",
+    "-f": "--format",
+    "-j": "--jobs",
+    "-t": "--threads",
+    "-y": "--yuv",
+  ]
+
+  public static func normalizedPath(_ url: URL) -> String {
+    url.standardizedFileURL.resolvingSymlinksInPath().path
+  }
+
+  public static func isSamePath(_ input: URL, _ output: URL) -> Bool {
+    let a = normalizedPath(input)
+    let b = normalizedPath(output)
+    if a == b { return true }
+    var stA = stat()
+    var stB = stat()
+    if stat(a, &stA) == 0 && stat(b, &stB) == 0 {
+      return stA.st_dev == stB.st_dev && stA.st_ino == stB.st_ino
+    }
+    return false
+  }
+
+  /// Parses CLI arguments without performing I/O. Returns `nil` when `--help` / `-h` is requested.
+  public static func parse(_ args: [String]) throws -> ParsedCLIArguments? {
     guard let command = args.first else { throw Failure(usage) }
     if command == "--help" || command == "-h" {
-      print(usage)
-      return
+      return nil
     }
     guard ["convert", "batch", "info", "verify"].contains(command) else {
       throw Failure(usage)
@@ -39,13 +94,15 @@ public enum ImageConverterCLI {
     var inputPath: String?
     var outputPath: String?
     var json = false
+    var quiet = false
+    var verbose = false
     var jobs = command == "batch" ? min(cpu, 2) : 1
     var threadsExplicit: Int?
     var index = 1
     let conversionCommand = command == "convert" || command == "batch"
 
     func invalid(_ key: String, _ value: String) -> Failure {
-      Failure("invalid option \(key) \(value)")
+      value.isEmpty ? Failure("invalid option \(key)") : Failure("invalid option \(key) \(value)")
     }
     func requireConversion(_ key: String, _ value: String) throws {
       guard conversionCommand else { throw invalid(key, value) }
@@ -56,19 +113,48 @@ public enum ImageConverterCLI {
     }
 
     while index < args.count {
-      let token = args[index]
-      if token == "--help" || token == "-h" {
-        print(usage)
-        return
+      let rawToken = args[index]
+      if rawToken == "--help" || rawToken == "-h" {
+        return nil
+      }
+      var token = shortOptionAliases[rawToken] ?? rawToken
+      // Keep the original standalone -y flag, including before an input path.
+      if rawToken == "-y" {
+        let next = args.dropFirst(index + 1).first
+        if let next, !next.hasPrefix("-") {
+          if inputPath == nil && parseYUV(next, allow400: false) == nil {
+            token = "--overwrite"
+          }
+        } else {
+          token = "--overwrite"
+        }
       }
       if token == "--json" {
-        guard command == "info" else { throw invalid(token, "") }
+        guard command == "info" else { throw invalid(rawToken, "") }
         json = true
         index += 1
         continue
       }
+      if token == "--overwrite" {
+        try requireConversion(rawToken, "")
+        options.overwrite = true
+        index += 1
+        continue
+      }
+      if token == "--quiet" {
+        guard conversionCommand else { throw invalid(rawToken, "") }
+        quiet = true
+        index += 1
+        continue
+      }
+      if token == "--verbose" {
+        guard conversionCommand else { throw invalid(rawToken, "") }
+        verbose = true
+        index += 1
+        continue
+      }
       if token == "--lossless" {
-        try requireConversion(token, "")
+        try requireConversion(rawToken, "")
         if index + 1 < args.count,
           ["true", "false", "1", "0"].contains(args[index + 1].lowercased())
         {
@@ -82,11 +168,14 @@ public enum ImageConverterCLI {
         continue
       }
       if token == "-o" {
-        guard conversionCommand else { throw invalid(token, "") }
-        guard index + 1 < args.count else { throw Failure("missing value for \(token)") }
+        guard conversionCommand else { throw invalid(rawToken, "") }
+        guard index + 1 < args.count else { throw Failure("missing value for \(rawToken)") }
         outputPath = args[index + 1]
         index += 2
         continue
+      }
+      if token != "-", token.hasPrefix("-"), !token.hasPrefix("--") {
+        throw invalid(rawToken, "")
       }
       guard token.hasPrefix("--") else {
         if inputPath == nil {
@@ -96,91 +185,91 @@ public enum ImageConverterCLI {
         }
         throw Failure("unexpected argument \(token)")
       }
-      guard index + 1 < args.count else { throw Failure("missing value for \(token)") }
+      guard index + 1 < args.count else { throw Failure("missing value for \(rawToken)") }
       let value = args[index + 1]
       index += 2
 
       switch token {
       case "--format":
-        try requireConversion(token, value)
-        guard let codec = parseCodec(value) else { throw invalid(token, value) }
+        try requireConversion(rawToken, value)
+        guard let codec = parseCodec(value) else { throw invalid(rawToken, value) }
         options.format = codec
       case "--dynamic-range":
-        try requireConversion(token, value)
-        guard let mode = DynamicRangeMode(rawValue: value) else { throw invalid(token, value) }
+        try requireConversion(rawToken, value)
+        guard let mode = DynamicRangeMode(rawValue: value) else { throw invalid(rawToken, value) }
         options.dynamicRange = mode
       case "--hdr-mode":
-        try requireConversion(token, value)
-        guard let mode = HDRModeOption(rawValue: value) else { throw invalid(token, value) }
+        try requireConversion(rawToken, value)
+        guard let mode = HDRModeOption(rawValue: value) else { throw invalid(rawToken, value) }
         options.hdrMode = mode
       case "--color-space":
-        try requireConversion(token, value)
-        guard let mode = ColorSpaceOption(rawValue: value) else { throw invalid(token, value) }
+        try requireConversion(rawToken, value)
+        guard let mode = ColorSpaceOption(rawValue: value) else { throw invalid(rawToken, value) }
         options.colorSpace = mode
       case "--tone-mapping":
-        try requireConversion(token, value)
-        guard let method = ToneMappingMethod(rawValue: value) else { throw invalid(token, value) }
+        try requireConversion(rawToken, value)
+        guard let method = ToneMappingMethod(rawValue: value) else { throw invalid(rawToken, value) }
         options.toneMapping = method
       case "--metadata":
-        try requireConversion(token, value)
-        guard let policy = MetadataPolicy(rawValue: value) else { throw invalid(token, value) }
+        try requireConversion(rawToken, value)
+        guard let policy = MetadataPolicy(rawValue: value) else { throw invalid(rawToken, value) }
         options.metadata = policy
       case "--quality":
-        try requireConversion(token, value)
-        options.quality = Double(try intValue(token, value, 0...100))
+        try requireConversion(rawToken, value)
+        options.quality = Double(try intValue(rawToken, value, 0...100))
       case "--speed":
-        try requireConversion(token, value)
-        options.speed = try intValue(token, value, 0...10)
+        try requireConversion(rawToken, value)
+        options.speed = try intValue(rawToken, value, 0...10)
       case "--depth":
-        try requireConversion(token, value)
-        options.depth = try intValue(token, value, 8...16)
-        guard [8, 10, 12, 16].contains(options.depth!) else { throw invalid(token, value) }
+        try requireConversion(rawToken, value)
+        options.depth = try intValue(rawToken, value, 8...16)
+        guard [8, 10, 12, 16].contains(options.depth!) else { throw invalid(rawToken, value) }
       case "--yuv":
-        try requireConversion(token, value)
-        guard let yuv = parseYUV(value, allow400: false) else { throw invalid(token, value) }
+        try requireConversion(rawToken, value)
+        guard let yuv = parseYUV(value, allow400: false) else { throw invalid(rawToken, value) }
         options.yuv = yuv
       case "--gain-quality":
-        try requireConversion(token, value)
-        options.gainQuality = Double(try intValue(token, value, 0...100))
+        try requireConversion(rawToken, value)
+        options.gainQuality = Double(try intValue(rawToken, value, 0...100))
       case "--gain-depth":
-        try requireConversion(token, value)
-        options.gainDepth = try intValue(token, value, 8...12)
-        guard [8, 10, 12].contains(options.gainDepth!) else { throw invalid(token, value) }
+        try requireConversion(rawToken, value)
+        options.gainDepth = try intValue(rawToken, value, 8...12)
+        guard [8, 10, 12].contains(options.gainDepth!) else { throw invalid(rawToken, value) }
       case "--gain-yuv":
-        try requireConversion(token, value)
-        guard let yuv = parseYUV(value, allow400: true) else { throw invalid(token, value) }
+        try requireConversion(rawToken, value)
+        guard let yuv = parseYUV(value, allow400: true) else { throw invalid(rawToken, value) }
         options.gainYUV = yuv
       case "--gain-scale":
-        try requireConversion(token, value)
-        options.gainScale = try intValue(token, value, 1...64)
+        try requireConversion(rawToken, value)
+        options.gainScale = try intValue(rawToken, value, 1...64)
       case "--max-width":
-        try requireConversion(token, value)
-        options.limits.width = try intValue(token, value, 1...Int.max)
+        try requireConversion(rawToken, value)
+        options.limits.width = try intValue(rawToken, value, 1...Int.max)
       case "--max-height":
-        try requireConversion(token, value)
-        options.limits.height = try intValue(token, value, 1...Int.max)
+        try requireConversion(rawToken, value)
+        options.limits.height = try intValue(rawToken, value, 1...Int.max)
       case "--max-long-edge":
-        try requireConversion(token, value)
-        options.limits.longEdge = try intValue(token, value, 1...Int.max)
+        try requireConversion(rawToken, value)
+        options.limits.longEdge = try intValue(rawToken, value, 1...Int.max)
       case "--max-megapixels":
-        try requireConversion(token, value)
+        try requireConversion(rawToken, value)
         guard value.wholeMatch(of: #/(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)/#) != nil,
           let mp = Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")),
           mp >= 0.000001, mp <= Decimal.greatestFiniteMagnitude / 1_000_000
-        else { throw invalid(token, value) }
+        else { throw invalid(rawToken, value) }
         options.limits.megapixels = mp
       case "--verify":
-        guard command == "verify" || conversionCommand else { throw invalid(token, value) }
-        guard let mode = VerificationMode(rawValue: value) else { throw invalid(token, value) }
+        guard command == "verify" || conversionCommand else { throw invalid(rawToken, value) }
+        guard let mode = VerificationMode(rawValue: value) else { throw invalid(rawToken, value) }
         options.verify = mode
       case "--threads":
-        try requireConversion(token, value)
-        threadsExplicit = try intValue(token, value, 1...cpu)
+        try requireConversion(rawToken, value)
+        threadsExplicit = try intValue(rawToken, value, 1...cpu)
       case "--jobs":
-        guard command == "batch" else { throw invalid(token, value) }
-        jobs = try intValue(token, value, 1...cpu)
+        guard command == "batch" else { throw invalid(rawToken, value) }
+        jobs = try intValue(rawToken, value, 1...cpu)
       default:
-        throw invalid(token, value)
+        throw invalid(rawToken, value)
       }
     }
 
@@ -205,7 +294,7 @@ public enum ImageConverterCLI {
       } else {
         guard !ext.isEmpty, let inferred = parseCodec(ext) else {
           throw Failure(
-            "cannot infer output format from extension \(ext.isEmpty ? "(none)" : ".\(ext)"); specify --format or use a supported extension")
+            "cannot infer output format from extension \(ext.isEmpty ? "(none)" : ".\(ext)"); specify -f/--format or use a supported extension")
         }
         options.format = inferred
       }
@@ -216,6 +305,27 @@ public enum ImageConverterCLI {
     options.threads = threads
     let memoryBudget = max(1, Int(ProcessInfo.processInfo.physicalMemory) / 192 / jobs)
     options.maxPixels = min(100_000_000, memoryBudget)
+
+    return ParsedCLIArguments(
+      command: command, options: options, inputPath: inputPath, outputPath: outputPath,
+      json: json, jobs: jobs, quiet: quiet, verbose: verbose, explicitFormat: explicitFormat)
+  }
+
+  public static func run(_ args: [String]) async throws {
+    guard let parsed = try parse(args) else {
+      print(usage)
+      return
+    }
+    let command = parsed.command
+    let options = parsed.options
+    let inputPath = parsed.inputPath
+    let outputPath = parsed.outputPath
+    let json = parsed.json
+    let jobs = parsed.jobs
+    let quiet = parsed.quiet
+    let verbose = parsed.verbose
+    let explicitFormat = parsed.explicitFormat
+    let threads = options.threads
 
     if command == "info" {
       let data = try readInput(inputPath)
@@ -240,15 +350,33 @@ public enum ImageConverterCLI {
     if command == "batch" {
       try await ImageConverterBatch.run(
         input: URL(fileURLWithPath: inputPath), output: URL(fileURLWithPath: outputPath!),
-        options: options, jobs: jobs)
+        options: options, jobs: jobs, quiet: quiet, verbose: verbose)
       return
     }
+
+    let destination = outputPath!
+    let isStdout = destination == "-"
+    if inputPath != "-", !isStdout {
+      let inputURL = URL(fileURLWithPath: inputPath)
+      let outputURL = URL(fileURLWithPath: destination)
+      guard !isSamePath(inputURL, outputURL) else {
+        throw Failure("input and output refer to the same path: \(normalizedPath(outputURL))")
+      }
+    }
+    if !isStdout, !options.overwrite {
+      let outputURL = URL(fileURLWithPath: destination)
+      guard !FileManager.default.fileExists(atPath: outputURL.path) else {
+        throw Failure(
+          "output file already exists: \(outputURL.path) (use -y or --overwrite to replace)")
+      }
+    }
+
     let data = try readInput(inputPath)
-    let result = try ImageConverterEngine.convert(data, options: options)
-    if outputPath == "-" {
-      try writeStdout(result)
+    let result = try ImageConverterEngine.convertWithResult(data, options: options)
+    if isStdout {
+      try writeStdout(result.data)
     } else {
-      let outputURL = URL(fileURLWithPath: outputPath!)
+      let outputURL = URL(fileURLWithPath: destination)
       if let explicitFormat {
         let ext = outputURL.pathExtension.lowercased()
         guard !ext.isEmpty, allowedExtensions(for: explicitFormat).contains(ext) else {
@@ -257,7 +385,34 @@ public enum ImageConverterCLI {
           )
         }
       }
-      try publish(result, to: outputURL, receipt: nil)
+      try publish(result.data, to: outputURL, receipt: nil, overwrite: options.overwrite)
+    }
+
+    if !quiet && (!isStdout || verbose) {
+      for notice in result.notices {
+        log(notice)
+      }
+      switch result.action {
+      case .copied:
+        log("copied (no options)")
+      case .converted:
+        if result.usedDefaultQuality {
+          let q = result.qualityUsed ?? ConversionOptions.defaultQuality
+          if verbose, let depth = result.effectiveDepth {
+            log("converted (using default quality \(q), depth=\(depth))")
+          } else {
+            log("converted (quality \(q) default)")
+          }
+        } else if verbose, let depth = result.effectiveDepth {
+          if let q = result.qualityUsed {
+            log("converted (quality \(q), depth=\(depth))")
+          } else {
+            log("converted (depth=\(depth))")
+          }
+        } else {
+          log("converted")
+        }
+      }
     }
   }
 
