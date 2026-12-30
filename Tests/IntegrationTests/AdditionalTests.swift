@@ -357,8 +357,13 @@ private func pqLinearGradientFixture(maxLinear: Float, width: Int = 64, height: 
     var gain = hlgOptions
     gain.format = codec
     gain.hdrMode = .gainmap
-    #expect(throws: Failure.self) {
-      _ = try ImageConverterEngine.convert(hlgPNG, options: gain)
+    if codec == .heic {
+      let mappedHEIC = try ImageConverterEngine.convert(hlgPNG, options: gain)
+      #expect(try ImageDecoders.probe(mappedHEIC).hdrRepresentation == .isoGainMap)
+    } else {
+      #expect(throws: Failure.self) {
+        _ = try ImageConverterEngine.convert(hlgPNG, options: gain)
+      }
     }
   }
 

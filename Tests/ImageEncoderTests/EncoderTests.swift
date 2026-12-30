@@ -14,7 +14,7 @@ private let sdrDescriptor = ImageDescriptor(
   #expect(avif.supportsISOGainMap && avif.supportsLossless && avif.bitDepths == [8, 10, 12])
   let heic = ImageEncoders.capabilities(for: .heic)
   #expect(heic.canEncode && heic.supportsDirectPQ && !heic.supportsDirectHLG)
-  #expect(!heic.supportsISOGainMap && heic.bitDepths == [8, 10])
+  #expect(heic.supportsISOGainMap && heic.bitDepths == [8, 10])
   let png = ImageEncoders.capabilities(for: .png)
   #expect(png.canEncode && png.supportsDirectPQ && !png.supportsQuality)
   #expect(png.bitDepths == [8, 16])

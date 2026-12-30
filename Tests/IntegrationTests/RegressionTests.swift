@@ -458,6 +458,19 @@ private func regSDRFixture(_ spaceName: CFString) throws -> Data {
   let avifHEIC = try ImageConverterEngine.convert(avifPQ, options: avifToHEIC)
   #expect(try ImageDecoders.probe(avifHEIC).hdrRepresentation == .pq)
 
+  avifToHEIC.hdrMode = .gainmap
+  let mappedHEIC = try ImageConverterEngine.convert(avifPQ, options: avifToHEIC)
+  let mapped = try ImageDecoders.decode(mappedHEIC)
+  #expect(mapped.descriptor.hdrRepresentation == .isoGainMap)
+  #expect(mapped.descriptor.bitDepth == 8)
+  let restored = try #require(mapped.alternateHDR)
+  #expect(restored.peakChannel > mapped.base.peakChannel)
+
+  avifToHEIC.hdrMode = .auto
+  let mappedAVIF = try ImageConverterEngine.convert(isoHEIC, options: ConversionOptions())
+  let automatic = try ImageConverterEngine.convert(mappedAVIF, options: avifToHEIC)
+  #expect(try ImageDecoders.probe(automatic).hdrRepresentation == .isoGainMap)
+
   var pngToHEIC = ConversionOptions()
   pngToHEIC.format = .heic
   pngToHEIC.verify = .full
@@ -482,7 +495,6 @@ private func regSDRFixture(_ spaceName: CFString) throws -> Data {
   for (input, codec, mode) in [
     (hlgPNG, Codec.heic, HDRModeOption.hlg),
     (hlgPNG, Codec.png, HDRModeOption.hlg),
-    (hlgPNG, Codec.heic, HDRModeOption.gainmap),
     (hlgPNG, Codec.png, HDRModeOption.gainmap),
     (hlgPNG, Codec.jpeg, HDRModeOption.auto),
   ] {

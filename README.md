@@ -145,7 +145,7 @@ input bytes directly without decoding.
 | Codec | Encode | Depth | Alpha | Direct PQ | Direct HLG | ISO gain map | Quality | Speed / YUV | ICC |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | AVIF | yes | 8/10/12 | yes | yes | yes | yes | yes | yes | yes |
-| HEIC | yes | 8/10 | yes | yes | no | no | yes | no | yes |
+| HEIC | yes | 8/10 | yes | yes | no | yes | yes | no | yes |
 | PNG | yes | 8/16 | yes | yes (16-bit) | no | no | no | no | yes |
 | JPEG | yes | 8 | no transparency | no | no | no | yes | no | yes |
 | TIFF | decode only | — | — | — | — | — | — | — | — |
@@ -161,12 +161,14 @@ HDR resolution rules:
   rendition stored in or reconstructed from the gain map. Direct PQ/HLG
   inputs use the selected tone mapper.
 - With `--hdr-mode auto`, gain-map input uses a gain map whenever the output
-  encoder supports it (currently AVIF). Direct PQ input stays BT.2020 PQ in AVIF
+  encoder supports it (AVIF and HEIC). Direct PQ input stays BT.2020 PQ in AVIF
   unless 8-bit output, an sRGB or Display P3 base, or `--gain-*` options are
   requested. Other HDR inputs use gain maps for AVIF. Use `--hdr-mode pq` for
   viewers that only display the SDR base of gain-map AVIFs.
-- HEIC and PNG `auto` resolves to direct PQ, and explicit `hlg` or
-  `gainmap` is rejected. JPEG HDR is rejected.
+- HEIC `auto` uses an ISO gain map for gain-map inputs and direct PQ for other
+  HDR inputs. Use `--hdr-mode gainmap` to generate an 8-bit SDR base and an ISO
+  gain map from direct HDR. Image I/O controls the gain map parameters, so
+  `--gain-*` options are AVIF-only. PNG HDR uses PQ. JPEG HDR is rejected.
 - Direct PQ/HLG output requires BT.2020 primaries; non-BT.2020 `--color-space`
   with direct HDR is rejected. HDR depth must be at least 10 (PNG must be 16).
 - Explicit `--hdr-mode pq` on an SDR input stays SDR for legacy compatibility;

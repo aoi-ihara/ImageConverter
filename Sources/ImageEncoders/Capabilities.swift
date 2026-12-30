@@ -28,7 +28,7 @@ public enum EncoderCapabilities {
       supportsICC: true, container: "AVIF (libavif/AOM)"),
     .heic: Capability(
       codec: .heic, canEncode: true, bitDepths: [8, 10], supportsAlpha: true,
-      supportsDirectPQ: true, supportsDirectHLG: false, supportsISOGainMap: false,
+      supportsDirectPQ: true, supportsDirectHLG: false, supportsISOGainMap: true,
       supportsLossless: false, supportsQuality: true, supportsSpeed: false, supportsYUV: false,
       supportsICC: true, container: "HEIC (Image I/O)"),
     .png: Capability(

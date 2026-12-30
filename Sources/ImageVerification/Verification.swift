@@ -310,10 +310,12 @@ public enum ImageVerification {
         try require(d.gainMap.width == max(1, d.width / scale)
           && d.gainMap.height == max(1, d.height / scale), "gain map resolution mismatch")
       }
-      try require(d.gainMap.baseHeadroomStops == 0, "expected an SDR gain map base")
+      try require((d.gainMap.baseHeadroomStops ?? 0) == 0, "expected an SDR gain map base")
       try require(stops.isFinite && stops > 0, "invalid gain map headroom")
-      try require(d.gainMap.alternateTransfer == .pq, "gain map alternate transfer mismatch")
-      try require(d.gainMap.alternatePrimaries == .bt2020, "gain map alternate primaries mismatch")
+      if d.codec == .avif {
+        try require(d.gainMap.alternateTransfer == .pq, "gain map alternate transfer mismatch")
+        try require(d.gainMap.alternatePrimaries == .bt2020, "gain map alternate primaries mismatch")
+      }
     } else {
       try require(!d.gainMap.present, "unexpected gain map")
       if e.dynamicRange == .hdr, e.hdrRepresentation == .pq || e.hdrRepresentation == .hlg {

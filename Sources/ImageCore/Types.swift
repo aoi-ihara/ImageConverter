@@ -480,7 +480,7 @@ public struct ConversionOptions: Sendable, Equatable {
     // Bump the prefix whenever pixel processing, color conversion, tone
     // mapping, metadata filtering or verification semantics change so stale
     // resumed outputs cannot silently pass the receipt check.
-    return "v8/\(fields)\(limitsPart)"
+    return "v9/\(fields)\(limitsPart)"
   }
 }
 

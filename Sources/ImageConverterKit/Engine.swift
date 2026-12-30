@@ -140,7 +140,8 @@ public enum ImageConverterEngine {
         let useDirectPQ = input.hdrRepresentation == .pq && !input.gainMap.present
           && !options.hasGainMapOptions && options.depth != 8
           && (options.colorSpace == .preserve || options.colorSpace == .bt2020)
-        representation = supportsGainMap && !useDirectPQ ? .gainmap : .pq
+        let preferMap = targetCodec == .avif ? !useDirectPQ : input.gainMap.present && options.depth != 10
+        representation = supportsGainMap && preferMap ? .gainmap : .pq
       }
     } else {
       representation = .sdr
@@ -157,7 +158,7 @@ public enum ImageConverterEngine {
       representation: representation, depth: depth, primaries: primaries)
 
     let outputICC = try selectICC(
-      options: options, input: input, desiredHDR: desiredHDR,
+      codec: targetCodec, options: options, input: input, desiredHDR: desiredHDR,
       representation: representation, primaries: primaries)
 
     let decoded = try ImageDecoders.decode(
@@ -230,7 +231,7 @@ public enum ImageConverterEngine {
         sourceYUV: input.yuvFormat)
     } else {
       encoded = try ImageEncoders.encodeImageIO(
-        codec: targetCodec, image: base, representation: representation,
+        codec: targetCodec, image: base, alternateHDR: alternateHDR, representation: representation,
         primaries: primaries, depth: depth, metadata: decoded.metadata, options: options,
         iccProfile: outputICC.data)
     }
@@ -288,7 +289,7 @@ public enum ImageConverterEngine {
     if (targetCodec == .heic || targetCodec == .png) && expected.icc == .matching {
       expected.icc = .matchingOrCICP
     }
-    if representation == .gainmap {
+    if targetCodec == .avif && representation == .gainmap {
       expected.gainMapDepth = options.gainDepth ?? 10
       expected.gainMapScale = options.gainScale ?? 2
     }
@@ -360,7 +361,7 @@ public enum ImageConverterEngine {
   }
 
   private static func selectICC(
-    options: ConversionOptions, input: ImageDescriptor, desiredHDR: Bool,
+    codec: Codec, options: ConversionOptions, input: ImageDescriptor, desiredHDR: Bool,
     representation: EncodingRepresentation, primaries: ColorPrimaries
   ) throws -> SelectedICC {
     if primaries == .other {
@@ -374,7 +375,7 @@ public enum ImageConverterEngine {
       }
       return SelectedICC(data: candidate, expected: .exact(candidate))
     }
-    if representation == .gainmap {
+    if codec == .avif && representation == .gainmap {
       // libavif's gain-map reconstruction does not accept an embedded base
       // ICC (avifImageApplyGainMap returns NOT_IMPLEMENTED), and CICP already
       // fully describes the SDR base and PQ/BT.2020 alternate. Never carry a

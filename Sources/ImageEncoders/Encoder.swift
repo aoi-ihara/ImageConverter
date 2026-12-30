@@ -27,6 +27,10 @@ public enum ImageEncoders {
     if let depth = options.depth {
       return ResolvedDepth(depth: depth, requestedDepth: depth, adjusted: false, notice: nil)
     }
+    if codec == .heic && representation == .gainmap {
+      return ResolvedDepth(depth: 8, requestedDepth: inputDepth, adjusted: inputDepth != 8,
+        notice: inputDepth == 8 ? nil : "note: HEIC gain maps use an 8-bit SDR base")
+    }
     let cap = EncoderCapabilities.capability(for: codec)
     let compatible = cap.bitDepths.filter { depth in
       switch representation {
@@ -111,7 +115,7 @@ public enum ImageEncoders {
       }
     }
     if options.hasGainMapOptions {
-      guard cap.supportsISOGainMap else {
+      guard codec == .avif else {
         throw Failure("--gain-* options are only supported for AVIF gain map output")
       }
       guard representation == .gainmap else {
@@ -170,6 +174,7 @@ public enum ImageEncoders {
       guard cap.supportsISOGainMap else {
         throw Failure("\(codec.displayName) does not support ISO gain map output")
       }
+      if codec == .heic && depth != 8 { throw Failure("HEIC gain maps require an 8-bit SDR base") }
       guard depth >= 8 else { throw Failure("invalid gain map base depth") }
     }
   }
@@ -187,12 +192,12 @@ public enum ImageEncoders {
   }
 
   public static func encodeImageIO(
-    codec: Codec, image: PixelImage, representation: EncodingRepresentation,
+    codec: Codec, image: PixelImage, alternateHDR: PixelImage? = nil, representation: EncodingRepresentation,
     primaries: ColorPrimaries, depth: Int, metadata: SourceMetadata,
     options: ConversionOptions, iccProfile: Data?
   ) throws -> Data {
     try ImageIOEncoder.encode(
-      codec: codec, image: image, representation: representation, primaries: primaries,
+      codec: codec, image: image, alternateHDR: alternateHDR, representation: representation, primaries: primaries,
       depth: depth, metadata: metadata, options: options, iccProfile: iccProfile)
   }
 }
