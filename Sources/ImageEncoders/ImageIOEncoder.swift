@@ -1,8 +1,1 @@
-import Foundation
-import ImageIO
-import CoreGraphics
-import ImageCore
-
-enum ImageIOEncoder {
-  // full modified content
-}
+PLACEHOLDER_FULL_CONTENT_IMAGEIO
