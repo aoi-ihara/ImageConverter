@@ -13,6 +13,14 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 30
     steps:
+      # Initialize the runner checkout with the repository's object format.
+      - name: Select Git object format
+        run: |
+          case "${#GITHUB_SHA}" in
+            64) echo "GIT_DEFAULT_HASH=sha256" >> "$GITHUB_ENV" ;;
+            40) echo "GIT_DEFAULT_HASH=sha1" >> "$GITHUB_ENV" ;;
+            *) exit 1 ;;
+          esac
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
