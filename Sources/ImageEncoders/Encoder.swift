@@ -7,9 +7,16 @@ public enum ImageEncoders {
   }
 
   public static func defaultDepth(
-    codec: Codec, representation: EncodingRepresentation, options: ConversionOptions
+    codec: Codec, representation: EncodingRepresentation, options: ConversionOptions,
+    inputBitDepth: Int = 8
   ) -> Int {
     if let depth = options.depth { return depth }
+    // Prefer the input image's bit depth when the target codec supports it.
+    let supported = EncoderCapabilities.capability(for: codec).bitDepths
+    if supported.contains(inputBitDepth) {
+      return inputBitDepth
+    }
+    // Fall back to codec-specific defaults when the input depth is unsupported.
     switch codec {
     case .avif: return 10
     case .heic: return representation == .sdr ? 8 : 10
@@ -123,8 +130,8 @@ public enum ImageEncoders {
 
   public static func encodeAVIF(
     base: PixelImage, alternateHDR: PixelImage?, representation: EncodingRepresentation,
-    primaries: ColorPrimaries, depth: Int, metadata: SourceMetadata,
-    options: ConversionOptions, iccProfile: Data?, headroomStops: Double?
+    primaries: ColorPrimaries, depth: Int, metadata: SourceMetadata, options: ConversionOptions,
+    iccProfile: Data?, headroomStops: Double?
   ) throws -> Data {
     try AVIFEncoder.encode(
       base: base, alternateHDR: alternateHDR, representation: representation,
@@ -133,12 +140,12 @@ public enum ImageEncoders {
   }
 
   public static func encodeImageIO(
-    codec: Codec, image: PixelImage, representation: EncodingRepresentation,
-    primaries: ColorPrimaries, depth: Int, metadata: SourceMetadata,
-    options: ConversionOptions, iccProfile: Data?
+    base: PixelImage, codec: Codec, representation: EncodingRepresentation,
+    primaries: ColorPrimaries, depth: Int, metadata: SourceMetadata, options: ConversionOptions,
+    iccProfile: Data?
   ) throws -> Data {
     try ImageIOEncoder.encode(
-      codec: codec, image: image, representation: representation, primaries: primaries,
-      depth: depth, metadata: metadata, options: options, iccProfile: iccProfile)
+      base: base, codec: codec, representation: representation, primaries: primaries, depth: depth,
+      metadata: metadata, options: options, iccProfile: iccProfile)
   }
 }
