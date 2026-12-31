@@ -73,6 +73,21 @@ reconstructed HDR alternate, optional gain-map data and source metadata.
 Unknown color/transfer/HDR values are represented explicitly (`unknown` / JSON
 `null`) rather than guessed from codec or depth.
 
+## Local multi-output worker
+
+`imageconverter serve` reads newline-delimited JSON requests from stdin and
+writes one JSON response per line to stdout. It is designed for a trusted local
+parent process. An inspect request (`{"operation":"inspect","input":"/absolute/source"}`)
+returns the info JSON as the `info` string. A convert request
+(`{"operation":"convert","input":"/absolute/source","outputs":[["-o","/absolute/blur.png","--format","png","--dynamic-range","sdr","--max-long-edge","32","--verify","full"]]}`)
+returns a `results` list, in request order, with `ok`, `ms` and an optional
+`error`. Each output is independently validated and atomically published,
+without overwriting. Up to 16 outputs share one decode and a bounded resized
+linear-pixel cache; color and tone processing and verification use the same
+engine as single conversion. The source is released after conversion, an
+error, reset (`{"operation":"reset"}`), or EOF. The parent must serialize
+requests, enforce deadlines/RSS limits, and use private input/output paths.
+
 ## Commands and options
 
 ```sh
