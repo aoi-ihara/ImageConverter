@@ -37,6 +37,59 @@ public struct ConversionResult: Sendable, Equatable {
 }
 
 public enum ImageConverterEngine {
+  /// One source per session. No decoded pixels or resized renditions survive
+  /// the request. Retain only small resized renditions to bound extra RSS.
+  final class SharedInput {
+    let descriptor: ImageDescriptor
+    private var context: DecodeContext?
+    private let data: Data
+    private let maxPixels: Int
+    private var decoded: DecodedImage?
+    private var resized: [String: PixelImage] = [:]
+    private var cachedPixels = 0
+
+    init(_ data: Data, maxPixels: Int) throws {
+      self.data = data
+      self.maxPixels = maxPixels
+      let prepared = try ImageDecoders.prepare(data, maxPixels: maxPixels)
+      descriptor = prepared.descriptor
+      context = prepared.context
+    }
+
+    func pixels() throws -> DecodedImage {
+      if let decoded { return decoded }
+      let result = try ImageDecoders.decode(
+        data, descriptor: descriptor, maxPixels: maxPixels, context: context)
+      context = nil
+      decoded = result
+      return result
+    }
+
+    func rendition(
+      _ kind: String, width: Int, height: Int, source: () throws -> PixelImage
+    ) throws -> PixelImage {
+      let key = "\(kind)/\(width)x\(height)"
+      if let cached = resized[key] { return cached }
+      let original = try source()
+      if original.width == width && original.height == height { return original }
+      let result = try LinearResampler.resize(original, width: width, height: height)
+      let count = width * height
+      // At most 32 MB of additional Float RGBA buffers per request.
+      if count <= 2_000_000 - cachedPixels {
+        resized[key] = result
+        cachedPixels += count
+      }
+      return result
+    }
+
+    func convert(options: ConversionOptions) throws -> ConversionResult {
+      guard descriptor.width * descriptor.height <= options.maxPixels else {
+        throw Failure("input exceeds conversion pixel budget")
+      }
+      return try ImageConverterEngine.convertWithResult(data, options: options, shared: self)
+    }
+  }
+
   public static func describe(
     _ data: Data, maxPixels: Int = 100_000_000
   ) throws -> ImageDescriptor {
@@ -60,6 +113,12 @@ public enum ImageConverterEngine {
   public static func convertWithResult(
     _ data: Data, options: ConversionOptions
   ) throws -> ConversionResult {
+    try convertWithResult(data, options: options, shared: nil)
+  }
+
+  private static func convertWithResult(
+    _ data: Data, options: ConversionOptions, shared: SharedInput?
+  ) throws -> ConversionResult {
     guard !data.isEmpty else { throw Failure("empty input") }
     guard options.maxPixels > 0 else { throw Failure("invalid pixel budget") }
     guard options.threads >= 1 else { throw Failure("threads must be at least 1") }
@@ -82,7 +141,7 @@ public enum ImageConverterEngine {
     // End the input pixel and Image I/O object lifetimes before the optional
     // full decode of the output, including in unoptimized builds.
     let outcome = try autoreleasepool {
-      try encode(data, targetCodec: targetCodec, options: options)
+      try encode(data, targetCodec: targetCodec, options: options, shared: shared)
     }
     _ = try ImageVerification.verify(
       outcome.data, mode: options.verify, expected: outcome.expected,
@@ -110,9 +169,17 @@ public enum ImageConverterEngine {
   }
 
   private static func encode(
-    _ data: Data, targetCodec: Codec, options: ConversionOptions
+    _ data: Data, targetCodec: Codec, options: ConversionOptions, shared: SharedInput?
   ) throws -> EncodeOutcome {
-    let (input, decodeContext) = try ImageDecoders.prepare(data, maxPixels: options.maxPixels)
+    let prepared: (descriptor: ImageDescriptor, context: DecodeContext)?
+    if shared == nil {
+      prepared = try ImageDecoders.prepare(data, maxPixels: options.maxPixels)
+    } else {
+      prepared = nil
+    }
+    guard let input = shared?.descriptor ?? prepared?.descriptor else {
+      throw Failure("missing input descriptor")
+    }
     try validateInputColor(input)
     let inputHDR = input.isHDR
     let desiredHDR: Bool
@@ -161,42 +228,47 @@ public enum ImageConverterEngine {
       codec: targetCodec, options: options, input: input, desiredHDR: desiredHDR,
       representation: representation, primaries: primaries)
 
-    let decoded = try ImageDecoders.decode(
-      data, descriptor: input, maxPixels: options.maxPixels, context: decodeContext)
+    let decoded: DecodedImage
+    if let shared {
+      decoded = try shared.pixels()
+    } else {
+      decoded = try ImageDecoders.decode(
+        data, descriptor: input, maxPixels: options.maxPixels, context: prepared?.context)
+    }
 
-    var base: PixelImage
-    var alternateHDR: PixelImage?
-    // Both decoders normalize gain maps to an SDR base and an HDR rendition,
-    // including inverse maps whose stored primary image is HDR.
+    // Both decoders normalize gain maps to an SDR base and an HDR rendition.
     if input.gainMap.present && decoded.alternateHDR == nil {
       throw Failure("gain map did not yield both SDR and HDR renditions")
     }
-    if desiredHDR && representation != .gainmap {
-      base = decoded.alternateHDR ?? decoded.base
-    } else {
-      if inputHDR && !input.gainMap.present {
-        base = ToneMapper.toneMap(
-          decoded.base, method: options.toneMapping, sourceHeadroomStops: input.headroomStops)
-      } else {
-        base = decoded.base
-      }
-      if representation == .gainmap {
-        alternateHDR = decoded.alternateHDR ?? decoded.base
-      }
-    }
-
-    // Resolution limits are applied in linear light after orientation-aware
-    // dimension calculation.
     let orientation = decoded.metadata.orientation
     let rotated = (5...8).contains(orientation)
-    let target = options.limits.dimensions(
-      input.width, input.height, rotated: rotated)
-    if Int(target.width) != base.width || Int(target.height) != base.height {
-      base = try LinearResampler.resize(
-        base, width: Int(target.width), height: Int(target.height))
-      if let alternate = alternateHDR {
-        alternateHDR = try LinearResampler.resize(
-          alternate, width: Int(target.width), height: Int(target.height))
+    let target = options.limits.dimensions(input.width, input.height, rotated: rotated)
+    func rendition(_ kind: String, _ source: () throws -> PixelImage) throws -> PixelImage {
+      let width = Int(target.width), height = Int(target.height)
+      if let shared {
+        return try shared.rendition(kind, width: width, height: height, source: source)
+      }
+      let image = try source()
+      if image.width == width && image.height == height { return image }
+      return try LinearResampler.resize(image, width: width, height: height)
+    }
+
+    var base: PixelImage
+    var alternateHDR: PixelImage?
+    if desiredHDR && representation != .gainmap {
+      base = try rendition("hdr") { decoded.alternateHDR ?? decoded.base }
+    } else {
+      if inputHDR && !input.gainMap.present {
+        // Preserve tone-map-before-resize ordering, including nonlinear tone curves.
+        base = try rendition("tone-" + options.toneMapping.rawValue) {
+          ToneMapper.toneMap(
+            decoded.base, method: options.toneMapping, sourceHeadroomStops: input.headroomStops)
+        }
+      } else {
+        base = try rendition("base") { decoded.base }
+      }
+      if representation == .gainmap {
+        alternateHDR = try rendition("hdr") { decoded.alternateHDR ?? decoded.base }
       }
     }
 

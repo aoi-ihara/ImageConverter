@@ -35,7 +35,7 @@ public enum ImageConverterCLI {
   public static let usage = """
     imageconverter convert INPUT -o OUTPUT | batch DIR -o DIR | info INPUT [--json] | verify INPUT
     With no options specified, original image characteristics are preserved as closely as possible.
-    Commands: convert, batch, info, verify. Use - for stdin/stdout with convert (and stdin for info/verify).
+    Commands: convert, batch, info, verify, serve (JSONL multi-output worker). Use - for stdin/stdout with convert (and stdin for info/verify).
     Output format: -f/--format avif|heic|png|jpeg (default: infer from OUTPUT for convert, avif for batch).
     Tone/color: --dynamic-range preserve|hdr|sdr --hdr-mode auto|pq|hlg|gainmap
       --color-space preserve|srgb|display-p3|bt2020 --tone-mapping reference-white|reinhard|hable
@@ -312,6 +312,10 @@ public enum ImageConverterCLI {
   }
 
   public static func run(_ args: [String]) async throws {
+    if args == ["serve"] {
+      try serve()
+      return
+    }
     guard let parsed = try parse(args) else {
       print(usage)
       return
@@ -413,6 +417,108 @@ public enum ImageConverterCLI {
           log("converted")
         }
       }
+    }
+  }
+
+  // Local parent-process protocol: one JSON request and one JSON reply per
+  // line. A source is prepared once, then discarded after convert (or reset).
+  private struct WorkerRequest: Decodable {
+    let operation: String
+    let input: String?
+    let outputs: [[String]]?
+  }
+
+  private struct WorkerOutput: Encodable {
+    let ok: Bool
+    let error: String?
+    let ms: Int
+  }
+
+  private struct WorkerReply: Encodable {
+    var info: String? = nil
+    var results: [WorkerOutput]? = nil
+    var error: String? = nil
+  }
+
+  private static func serve() throws {
+    var source: (path: String, image: ImageConverterEngine.SharedInput)?
+    let budget = min(24_000_000, max(1, Int(ProcessInfo.processInfo.physicalMemory) / 384))
+    func prepare(_ input: String) throws -> ImageConverterEngine.SharedInput {
+      guard input.hasPrefix("/") else { throw Failure("worker requires absolute input paths") }
+      let url = URL(fileURLWithPath: input)
+      let attributes = try FileManager.default.attributesOfItem(atPath: input)
+      guard let size = attributes[.size] as? NSNumber,
+        size.int64Value > 0, size.int64Value <= 50 * 1024 * 1024
+      else { throw Failure("worker input exceeds byte budget") }
+      return try ImageConverterEngine.SharedInput(
+        Data(contentsOf: url, options: .mappedIfSafe), maxPixels: budget)
+    }
+    while let line = readLine() {
+      let reply: WorkerReply = autoreleasepool {
+        do {
+          guard line.utf8.count <= 128 * 1024 else { throw Failure("worker request too large") }
+          let request = try JSONDecoder().decode(WorkerRequest.self, from: Data(line.utf8))
+          switch request.operation {
+          case "reset":
+            source = nil
+            return WorkerReply()
+          case "inspect":
+            source = nil
+            guard let input = request.input else { throw Failure("missing worker input") }
+            let image = try prepare(input)
+            source = (input, image)
+            return WorkerReply(info: try InfoJSON.string(for: image.descriptor))
+          case "convert":
+            defer { source = nil }
+            guard let input = request.input, let outputs = request.outputs,
+              !outputs.isEmpty, outputs.count <= 16
+            else { throw Failure("invalid worker conversion request") }
+            let image: ImageConverterEngine.SharedInput
+            if let source, source.path == input {
+              image = source.image
+            } else {
+              source = nil
+              image = try prepare(input)
+            }
+            let results = outputs.map { arguments -> WorkerOutput in
+              let start = ProcessInfo.processInfo.systemUptime
+              func elapsed() -> Int {
+                Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+              }
+              return autoreleasepool {
+                do {
+                  guard let parsed = try parse(["convert", input] + arguments),
+                    let destination = parsed.outputPath, destination.hasPrefix("/"),
+                    !parsed.options.overwrite,
+                    !isSamePath(URL(fileURLWithPath: input), URL(fileURLWithPath: destination))
+                  else { throw Failure("invalid worker output path or options") }
+                  let url = URL(fileURLWithPath: destination)
+                  guard !FileManager.default.fileExists(atPath: destination),
+                    let codec = parsed.options.format,
+                    allowedExtensions(for: codec).contains(url.pathExtension.lowercased())
+                  else { throw Failure("invalid or existing worker destination") }
+                  var options = parsed.options
+                  options.maxPixels = min(options.maxPixels, budget)
+                  let result = try image.convert(options: options)
+                  try publish(result.data, to: url, receipt: nil)
+                  return WorkerOutput(ok: true, error: nil, ms: elapsed())
+                } catch {
+                  return WorkerOutput(ok: false, error: String(describing: error), ms: elapsed())
+                }
+              }
+            }
+            return WorkerReply(results: results)
+          default:
+            throw Failure("unknown worker operation")
+          }
+        } catch {
+          source = nil
+          return WorkerReply(error: String(describing: error))
+        }
+      }
+      var data = try JSONEncoder().encode(reply)
+      data.append(0x0a)
+      try writeStdout(data)
     }
   }
 
